@@ -16,15 +16,22 @@ function Assert-Equal {
 
 try {
     $normalizerOutput = & $versionScript -Version '1.0_12.2026_3' -NormalizeOnly
-    Assert-Equal -Expected '4.0.12.2059439' -Actual ([string]$normalizerOutput).Trim() -Message 'Collision-free Chocolatey normalization failed.'
+    Assert-Equal -Expected '4.0.12.20260004' -Actual ([string]$normalizerOutput).Trim() -Message 'Collision-free Chocolatey normalization failed.'
     $differentMinor = & $versionScript -Version '1.1_12.2026_3' -NormalizeOnly
     if ([string]$differentMinor -eq [string]$normalizerOutput) { throw 'Distinct upstream minor versions collided in the Chocolatey version.' }
     $differentRevision = & $versionScript -Version '1.0_12.2025_4' -NormalizeOnly
     if ([string]$differentRevision -eq [string]$normalizerOutput) { throw 'Distinct upstream year/revision pairs collided in the Chocolatey version.' }
+    $lastRevision = & $versionScript -Version '1.0_12.2026_9999' -NormalizeOnly
+    $nextYear = & $versionScript -Version '1.0_12.2027_0' -NormalizeOnly
+    if ([version]$nextYear -le [version]$lastRevision) { throw 'The custom year/revision mapping is not monotonic across a year rollover.' }
+    $unsupportedRevision = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', '1.0_12.2026_10000', '-NormalizeOnly'
+    )
+    if ($unsupportedRevision.ExitCode -eq 0) { throw 'An out-of-range custom revision was accepted.' }
     $leadingZeros = & $versionScript -Version '01.00_012.02026_003' -NormalizeOnly
     Assert-Equal -Expected ([string]$normalizerOutput).Trim() -Actual ([string]$leadingZeros).Trim() -Message 'Numeric source components are canonicalized for NuGet identity.'
     $prerelease = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental_Version' -Prerelease -NormalizeOnly
-    Assert-Equal -Expected '4.0.12.2059439-upstream.4578706572696d656e74616c5f56657273696f6e' -Actual ([string]$prerelease).Trim() -Message 'Upstream prerelease status is preserved without lossy tag normalization.'
+    Assert-Equal -Expected '4.0.12.20260004-upstream.4578706572696d656e74616c5f56657273696f6e' -Actual ([string]$prerelease).Trim() -Message 'Upstream prerelease status is preserved without lossy tag normalization.'
     $differentTag = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental-Version' -Prerelease -NormalizeOnly
     if ([string]$differentTag -eq [string]$prerelease) { throw 'Distinct prerelease tags collided after normalization.' }
     $customFourPart = & $versionScript -Version '1.0_12.2026' -NormalizeOnly

@@ -37,9 +37,10 @@ release is a prerelease tagged `Experimental_Version`; its source version
 `3.0.12.2027-upstream.4578706572696d656e74616c5f56657273696f6e`.
 The numeric major component identifies the source-version format, the final
 numeric component is offset so NuGet cannot collapse a trailing zero, and
-five-part source versions use an injective pairing for their year/revision
-pair. Source SemVer prerelease labels and upstream release tags use separate
-UTF-8 hex namespaces, preserving case and preventing label/tag collisions.
+five-part source versions use a year-banded revision encoding (revisions below
+10000) that remains increasing across year rollovers. Source SemVer prerelease
+labels and upstream release tags use separate UTF-8 hex namespaces, preserving
+case and preventing label/tag collisions.
 Version-format transitions and stable retags without a source version bump
 fail closed rather than risk a Chocolatey downgrade or collision. Unsupported
 or out-of-range versions fail. The original source version, tag, commit, and

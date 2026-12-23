@@ -33,15 +33,12 @@ function ConvertTo-ChocolateyVersion {
         $parts = @($encodedMajor.ToString([Globalization.CultureInfo]::InvariantCulture), $Matches[2], $Matches[3])
         $year = [System.Numerics.BigInteger]::Parse($Matches[4], [Globalization.CultureInfo]::InvariantCulture)
         $revision = [System.Numerics.BigInteger]::Parse($Matches[5], [Globalization.CultureInfo]::InvariantCulture)
-        $sum = [System.Numerics.BigInteger]::Add($year, $revision)
+        $revisionBase = [System.Numerics.BigInteger]::Parse('10000', [Globalization.CultureInfo]::InvariantCulture)
+        if ($revision -ge $revisionBase) { throw 'The source revision must be below 10000 to preserve release ordering.' }
         $encoded = [System.Numerics.BigInteger]::Add(
-            [System.Numerics.BigInteger]::Divide(
-                [System.Numerics.BigInteger]::Multiply($sum, [System.Numerics.BigInteger]::Add($sum, [System.Numerics.BigInteger]::One)),
-                [System.Numerics.BigInteger]::Parse('2', [Globalization.CultureInfo]::InvariantCulture)
-            ),
-            $revision
+            [System.Numerics.BigInteger]::Multiply($year, $revisionBase),
+            [System.Numerics.BigInteger]::Add($revision, [System.Numerics.BigInteger]::One)
         )
-        $encoded = [System.Numerics.BigInteger]::Add($encoded, [System.Numerics.BigInteger]::One)
         if ($encoded -gt [int]::MaxValue) { throw 'The source year/revision pair cannot be represented as a NuGet version component.' }
         $parts += $encoded.ToString([Globalization.CultureInfo]::InvariantCulture)
     } elseif ($value -match '^(\d+)\.(\d+)_(\d+)\.(\d+)$') {
