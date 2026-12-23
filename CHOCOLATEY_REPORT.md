@@ -10,8 +10,10 @@
 - PR branch: `feat/initial-chocolatey-package-review`
 - Sourcery reported 21 findings. This revision addresses the identified
   publishing, synchronization, versioning, install rollback, uninstall,
-  idempotency, and regression-test issues. All 21 inline review threads are
-  resolved, and Sourcery approved commit `21f7a4e`.
+  idempotency, and regression-test issues. A later review reported 16
+  additional findings; subsequent commits addressed them, and all inline
+  review threads are now resolved. The latest `Sourcery review` check passed
+  on `a92ace5`, but no human approval is recorded for the latest commit.
 - GitHub branch protection requires one approving review and an approval of
   the latest pushed commit. This approval does not constitute native Windows
   compiler or installer validation.
@@ -43,13 +45,17 @@
 
 ## PR and CI checks
 
-On commit `21f7a4e`, the Windows Server 2022 and 2025 gate tests passed under
-both Windows PowerShell 5.1 and PowerShell 7. The metadata gate also passed
-its synchronization and fail-closed checks on Windows Server 2022.
-[Gate test run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51419755512)
-· [Metadata run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51419755727).
+On the latest commit `a92ace5`, the gate tests passed on Windows Server 2022
+and 2025 under both Windows PowerShell 5.1 and PowerShell 7. The metadata gate
+also passed its synchronization and fail-closed checks on Windows Server
+2022.
+[Latest gate test run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51422985442)
+· [Latest metadata run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51422985374).
 These tests validate metadata and refusal gates only; they did not build or
-install Vitte. Local checks on macOS passed: `actionlint`, nuspec XML parsing,
+install Vitte. The `Sourcery review` check passed for this commit and there
+are no unresolved inline review threads. GitHub still reports
+`REVIEW_REQUIRED`, so a human approval of the latest push is required before
+merge. Local checks on macOS passed earlier: `actionlint`, nuspec XML parsing,
 and `git diff --check`. PowerShell is unavailable locally.
 
 ## Review findings addressed in this revision
@@ -102,7 +108,7 @@ Windows package works.
 3. Implement the trusted native-validation workflow that produces the
    run-bound package and report artifact. The publish workflow is intentionally
    unable to publish until that workflow exists.
-4. Keep approval current for the latest pushed commit; do not merge until the
+4. Obtain a human approval on the latest pushed commit; do not merge until the
    native compiler and package lifecycle evidence exists.
 5. Only then configure the Chocolatey key, publish, and verify
    `choco install vitte -y` from a clean Windows machine.
