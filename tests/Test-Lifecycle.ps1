@@ -149,7 +149,7 @@ try {
         -InstallRoot $manualInstallRoot -MarkerPath $markerPath -UninstallPath $uninstallPath
     Assert-Lifecycle -Condition (Test-Path -LiteralPath $manualFile -PathType Leaf) `
         -Message 'Recovery removed files when the Chocolatey installer had not started.'
-    Assert-Lifecycle -Condition (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue) `
+    Assert-Lifecycle -Condition ($null -ne (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue)) `
         -Message 'Recovery removed a concurrent manual installation registration.'
 
     $script:capturedPackageExitCode = 0
