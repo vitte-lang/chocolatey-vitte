@@ -192,7 +192,7 @@ function Get-LatestUpstreamRelease {
     $release = $releases[0]
     $tagName = [string]$release.tag_name
     if (-not $tagName) { throw 'Latest upstream release has no tag name.' }
-    $sourceVersion = (Invoke-WebRequest -Headers $headers -Uri "https://raw.githubusercontent.com/vitte-lang/vitte/$tagName/VERSION").Content.Trim()
+    $sourceVersion = (Invoke-WebRequest -Headers $headers -Uri "https://raw.githubusercontent.com/vitte-lang/vitte/$tagName/VERSION" -UseBasicParsing).Content.Trim()
     $commitInfo = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/vitte-lang/vitte/commits/$tagName"
     return [pscustomobject]@{
         Version = $sourceVersion
@@ -252,6 +252,7 @@ try {
         $Commit = $release.Commit
         $Prerelease = $release.Prerelease
     }
+    $prereleaseExplicit = $SyncUpstream -or $PSBoundParameters.ContainsKey('Prerelease')
 
     $lock = Read-VitteLock
     if ($Check -or $CheckLatest) {
@@ -295,11 +296,15 @@ try {
     if ($Commit -and $Commit -notmatch '^[0-9a-fA-F]{40}$') { throw 'Upstream commit must be a full 40-character Git SHA.' }
     $effectiveTag = if ($Tag) { $Tag } else { $lock['upstream_tag'] }
     $effectiveCommit = if ($Commit) { $Commit.ToLowerInvariant() } else { $lock['upstream_commit'] }
-    $isPrerelease = $Prerelease -or (
-        -not $Tag -and -not $Commit -and
-        $Version.Trim() -ceq $lock['upstream_version'] -and
+    $sameReleaseIdentity = $Version.Trim() -ceq $lock['upstream_version'] -and
+        $effectiveTag -ceq $lock['upstream_tag'] -and $effectiveCommit -ceq $lock['upstream_commit']
+    $isPrerelease = if ($prereleaseExplicit) {
+        [bool]$Prerelease
+    } elseif ($sameReleaseIdentity) {
         $lock['upstream_prerelease'] -eq 'true'
-    )
+    } else {
+        $false
+    }
     $effectivePrerelease = if ($isPrerelease) { 'true' } else { 'false' }
     $prereleaseTag = if ($isPrerelease) { $effectiveTag } else { '' }
     if (-not $isPrerelease -and $Version.Trim() -ceq $lock['upstream_version'] -and
@@ -307,15 +312,12 @@ try {
         throw 'A stable upstream release must advance VERSION before its tag or commit can change; refusing a Chocolatey version collision.'
     }
     $packageVersion = ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $prereleaseTag
-    $sameReleaseIdentity = $Version.Trim() -ceq $lock['upstream_version'] -and
-        $effectiveTag -ceq $lock['upstream_tag'] -and
-        $effectiveCommit -ceq $lock['upstream_commit'] -and
-        $effectivePrerelease -ceq $lock['upstream_prerelease']
+    $sameLockedRelease = $sameReleaseIdentity -and $effectivePrerelease -ceq $lock['upstream_prerelease']
     if ($packageVersion -cne $lock['chocolatey_version']) {
         if ((Compare-ChocolateyVersions -Left $packageVersion -Right $lock['chocolatey_version']) -le 0) {
             throw 'The candidate Chocolatey version would not advance the locked package version; refusing a downgrade or collision.'
         }
-    } elseif (-not $sameReleaseIdentity) {
+    } elseif (-not $sameLockedRelease) {
         throw 'The upstream release identity changed without producing a unique Chocolatey package version.'
     }
 

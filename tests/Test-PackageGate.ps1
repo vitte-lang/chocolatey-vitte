@@ -3,7 +3,10 @@ Set-StrictMode -Version 2.0
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'TestSupport.ps1')
-& (Join-Path $root 'scripts\test.ps1')
+$metadataTests = Invoke-VittePowerShellScript -ScriptPath (Join-Path $root 'scripts\test.ps1')
+if ($metadataTests.ExitCode -ne 0) {
+    throw "The metadata regression tests failed with exit code $($metadataTests.ExitCode): $($metadataTests.Output)"
+}
 & (Join-Path $PSScriptRoot 'Test-Lifecycle.ps1')
 . (Join-Path $root 'scripts\ValidationEvidence.ps1')
 
@@ -59,6 +62,13 @@ try {
         conclusion = 'success'
         id = 123456
     }
+    $malformedReportRejected = $false
+    try {
+        Assert-VitteValidationManifestShape -Report ([pscustomobject]@{})
+    } catch {
+        $malformedReportRejected = $_.Exception.Message -match 'checks object'
+    }
+    if (-not $malformedReportRejected) { throw 'A malformed mocked publication report passed manifest validation.' }
     Assert-VitteTrustedValidationRun -Run $validRun -ValidationRunId '123456' `
         -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40)
     $invalidRun = $validRun | Select-Object *
@@ -71,6 +81,16 @@ try {
         $runRejected = $_.Exception.Message -match 'successful native-validation workflow run'
     }
     if (-not $runRejected) { throw 'A non-successful mocked native-validation run passed provenance validation.' }
+    $forkRun = $validRun | Select-Object *
+    $forkRun.head_repository = [pscustomobject]@{ full_name = 'untrusted/fork' }
+    $forkRunRejected = $false
+    try {
+        Assert-VitteTrustedValidationRun -Run $forkRun -ValidationRunId '123456' `
+            -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40)
+    } catch {
+        $forkRunRejected = $_.Exception.Message -match 'successful native-validation workflow run'
+    }
+    if (-not $forkRunRejected) { throw 'A successful-looking workflow run from a fork passed provenance validation.' }
 
     $retryState = @{ Attempts = 0; Delays = @() }
     $mockDownload = {
@@ -120,6 +140,67 @@ try {
     }
     if ($trustedBuild.ExitCode -ne 3 -or $trustedBuild.Output -notmatch 'Validation manifest must contain') {
         throw "The trusted build context did not reach validation-manifest rejection (exit $($trustedBuild.ExitCode)): $($trustedBuild.Output)"
+    }
+
+    $lockValues = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {
+        if ($line -match '^([^=]+)=(.*)$') { $lockValues[$Matches[1]] = $Matches[2] }
+    }
+    $validManifest = [ordered]@{
+        schema_version = 1
+        product = 'Vitte'
+        native_windows = $true
+        architecture = 'x86_64'
+        version = $lockValues['upstream_version']
+        package_version = $lockValues['chocolatey_version']
+        source_revision = $lockValues['upstream_commit']
+        tag = $lockValues['upstream_tag']
+        prerelease = ($lockValues['upstream_prerelease'] -eq 'true')
+        validation_run_id = '123456'
+        validation_run_sha = 'a' * 40
+        checks = [ordered]@{
+            compiler_starts = $true
+            qbe_emits_amd64_win_assembly = $true
+            assembler_generates_pe_coff_objects = $true
+            linker_generates_pe = $true
+            generated_executable_runs = $true
+            compiler_only_smoke = $true
+            memory_runtime = $true
+            external_calls = $true
+        }
+        installer_url = "https://github.com/vitte-lang/vitte/releases/download/$([Uri]::EscapeDataString($lockValues['upstream_tag']))/Vitte-$($lockValues['upstream_version'])-Setup-x64.exe"
+        installer_sha256 = 'a' * 64
+    }
+    $validManifestPath = Join-Path $temporary 'valid-validation.json'
+    [IO.File]::WriteAllText($validManifestPath, ($validManifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    $preflightOutput = Join-Path $temporary 'valid-preflight-output'
+    $previousPreflightEnvironment = @{}
+    try {
+        foreach ($name in $trustedBuildEnvironment.Keys) {
+            $previousPreflightEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $trustedBuildEnvironment[$name], 'Process')
+        }
+        $validPreflight = Invoke-VittePowerShellScript -ScriptPath (Join-Path $root 'scripts\build.ps1') -Arguments @(
+            '-ValidationManifest', $validManifestPath, '-OutputDirectory', $preflightOutput, '-PreflightOnly'
+        )
+        if ($validPreflight.ExitCode -ne 0 -or $validPreflight.Output -notmatch 'manifest is valid' -or
+            (Test-Path -LiteralPath $preflightOutput)) {
+            throw "A valid preflight unexpectedly built or rejected a package (exit $($validPreflight.ExitCode)): $($validPreflight.Output)"
+        }
+        $wrongTagManifest = $validManifest.Clone()
+        $wrongTagManifest['installer_url'] = "https://github.com/vitte-lang/vitte/releases/download/unrelated-tag/Vitte-$($lockValues['upstream_version'])-Setup-x64.exe"
+        $wrongTagManifestPath = Join-Path $temporary 'wrong-tag-validation.json'
+        [IO.File]::WriteAllText($wrongTagManifestPath, ($wrongTagManifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+        $wrongTagResult = Invoke-VittePowerShellScript -ScriptPath (Join-Path $root 'scripts\build.ps1') -Arguments @(
+            '-ValidationManifest', $wrongTagManifestPath, '-OutputDirectory', $preflightOutput, '-PreflightOnly'
+        )
+        if ($wrongTagResult.ExitCode -ne 3 -or $wrongTagResult.Output -notmatch 'exact locked release tag and version') {
+            throw "A mismatched installer tag passed the build evidence gate (exit $($wrongTagResult.ExitCode)): $($wrongTagResult.Output)"
+        }
+    } finally {
+        foreach ($name in $trustedBuildEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previousPreflightEnvironment[$name], 'Process')
+        }
     }
 } finally {
     if (Test-Path -LiteralPath $temporary -PathType Container) { Remove-Item -LiteralPath $temporary -Recurse -Force }

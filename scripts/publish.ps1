@@ -20,10 +20,7 @@ try {
     Assert-VitteTrustedValidationRun -Run $run -ValidationRunId $ValidationRunId `
         -Repository $env:GITHUB_REPOSITORY -WorkflowSha $env:GITHUB_SHA
     $report = Get-Content -LiteralPath $ValidationManifest -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or
-        $report.prerelease -isnot [bool]) {
-        throw 'Validation report must contain a checks object and an explicit boolean prerelease field.'
-    }
+    Assert-VitteValidationManifestShape -Report $report
     $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $lock = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {
@@ -36,12 +33,14 @@ try {
         'installer_uninstall', 'package_install', 'package_compile_run', 'package_upgrade',
         'package_uninstall'
     )
+    $expectedInstallerUrl = "https://github.com/vitte-lang/vitte/releases/download/$([Uri]::EscapeDataString([string]$report.tag))/Vitte-$($report.version)-Setup-x64.exe"
     if ($report.schema_version -ne 1 -or $report.product -ne 'Vitte' -or
         $report.native_windows -ne $true -or $report.architecture -ne 'x86_64' -or
         $report.version -cne $lock['upstream_version'] -or
         $report.tag -cne $lock['upstream_tag'] -or
         ([string][bool]$report.prerelease).ToLowerInvariant() -cne $lock['upstream_prerelease'] -or
         $report.package_version -cne $lock['chocolatey_version'] -or
+        $report.installer_url -cne $expectedInstallerUrl -or
         $report.source_revision -cne $lock['upstream_commit'] -or
         $report.validation_run_id.ToString() -cne $ValidationRunId -or
         $report.validation_run_sha -cne $run.head_sha) {

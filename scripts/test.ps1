@@ -56,8 +56,16 @@ try {
     $sourceTagLikePrerelease = & $versionScript -Version '1.2.3-upstream.alpha' -NormalizeOnly
     $tagPrerelease = & $versionScript -Version '1.2.3' -Tag 'alpha' -Prerelease -NormalizeOnly
     if ([string]$sourceTagLikePrerelease -eq [string]$tagPrerelease) { throw 'Source prerelease labels collided with encoded upstream tags.' }
+    $sourceEncodedLikeTag = & $versionScript -Version '1.2.3-upstream.61' -NormalizeOnly
+    $singleCharacterTag = & $versionScript -Version '1.2.3' -Tag 'a' -Prerelease -NormalizeOnly
+    if ([string]$sourceEncodedLikeTag -eq [string]$singleCharacterTag) {
+        throw 'A source prerelease label collided with the encoded identifier of a release tag.'
+    }
 
-    & $versionScript -Check
+    $versionCheck = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @('-Check')
+    if ($versionCheck.ExitCode -ne 0) {
+        throw "The version metadata check failed with exit code $($versionCheck.ExitCode): $($versionCheck.Output)"
+    }
 
     [xml]$nuspec = Get-Content -LiteralPath (Join-Path $root 'package\vitte.nuspec') -Raw
     $namespace = [System.Xml.XmlNamespaceManager]::new($nuspec.NameTable)
@@ -89,11 +97,34 @@ try {
         $nuspecBefore -cne [IO.File]::ReadAllText((Join-Path $root 'package\vitte.nuspec'))) {
         throw 'An unchanged sync modified source metadata.'
     }
+    $lockPath = Join-Path $root 'SOURCES\upstream.lock'
+    $originalLockBytes = [IO.File]::ReadAllBytes($lockPath)
+    try {
+        $crlfLock = [IO.File]::ReadAllText($lockPath) -replace "`r?`n", "`r`n"
+        [IO.File]::WriteAllText($lockPath, $crlfLock, [Text.UTF8Encoding]::new($false))
+        $crlfNoOp = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments $noOpArguments
+        if ($crlfNoOp.ExitCode -ne 0 -or $crlfNoOp.Output -notmatch 'already current') {
+            throw "An unchanged sync with CRLF metadata did not succeed (exit $($crlfNoOp.ExitCode)): $($crlfNoOp.Output)"
+        }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($lockPath)) -cne
+            [Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes($crlfLock))) {
+            throw 'An unchanged sync rewrote CRLF metadata.'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($lockPath, $originalLockBytes)
+    }
     $sameVersionResult = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
         '-Version', $lockValues['upstream_version']
     )
     if ($sameVersionResult.ExitCode -ne 0 -or $sameVersionResult.Output -notmatch 'already current') {
         throw "An unchanged sync without explicit prerelease flags changed the locked release (exit $($sameVersionResult.ExitCode)): $($sameVersionResult.Output)"
+    }
+    $sameIdentityWithTag = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', $lockValues['upstream_version'], '-Tag', $lockValues['upstream_tag'],
+        '-Commit', $lockValues['upstream_commit']
+    )
+    if ($sameIdentityWithTag.ExitCode -ne 0 -or $sameIdentityWithTag.Output -notmatch 'already current') {
+        throw "An unchanged sync with explicit tag and commit changed prerelease state (exit $($sameIdentityWithTag.ExitCode)): $($sameIdentityWithTag.Output)"
     }
     $staleSource = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @('-Version', '1.1_12.2026_3')
     if ($staleSource.ExitCode -eq 0 -or $staleSource.Output -notmatch 'requires its matching release tag and commit') {

@@ -1,3 +1,14 @@
+function Assert-VitteValidationManifestShape {
+    param($Report)
+    if (-not $Report) { throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.' }
+    $checksProperty = $Report.PSObject.Properties['checks']
+    $prereleaseProperty = $Report.PSObject.Properties['prerelease']
+    if (-not $checksProperty -or $checksProperty.Value -isnot [System.Management.Automation.PSCustomObject] -or
+        -not $prereleaseProperty -or $prereleaseProperty.Value -isnot [bool]) {
+        throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.'
+    }
+}
+
 function Assert-VitteTrustedValidationRun {
     param(
         [Parameter(Mandatory = $true)]$Run,
@@ -5,7 +16,8 @@ function Assert-VitteTrustedValidationRun {
         [Parameter(Mandatory = $true)][string]$Repository,
         [Parameter(Mandatory = $true)][string]$WorkflowSha
     )
-    if ($Run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
+    if (-not $Run.PSObject.Properties['head_repository'] -or -not $Run.head_repository -or
+        $Run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
         $Run.head_repository.full_name -cne $Repository -or
         $Run.head_branch -cne 'main' -or $Run.event -notin @('push', 'workflow_dispatch') -or
         $Run.head_sha -cne $WorkflowSha -or

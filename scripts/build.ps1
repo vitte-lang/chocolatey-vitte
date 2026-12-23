@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $PSScriptRoot 'ValidationEvidence.ps1')
 
 try {
     $manifestPath = [IO.Path]::GetFullPath($ValidationManifest)
@@ -31,11 +32,7 @@ try {
     }
 
     $report = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $report -or -not $report.PSObject.Properties['checks'] -or -not $report.checks -or
-        -not $report.PSObject.Properties['prerelease'] -or
-        $report.prerelease -isnot [bool]) {
-        throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.'
-    }
+    Assert-VitteValidationManifestShape -Report $report
     if ($report.validation_run_id.ToString() -cne $env:GITHUB_RUN_ID -or
         $report.validation_run_sha -cne $env:GITHUB_SHA) {
         throw 'Validation evidence does not belong to this trusted native-validation workflow run and commit.'
@@ -67,11 +64,16 @@ try {
     foreach ($check in $expectedChecks) {
         if ($report.checks.$check -ne $true) { throw "Native validation is incomplete: checks.$check must be true." }
     }
-    if ($report.installer_url -notmatch '^https://github\.com/vitte-lang/vitte/releases/download/[^/]+/Vitte-[^/]+-Setup-x64\.exe$') {
-        throw 'Validation evidence must identify the official HTTPS Vitte x64 installer.'
+    $expectedInstallerUrl = "https://github.com/vitte-lang/vitte/releases/download/$([Uri]::EscapeDataString([string]$report.tag))/Vitte-$($report.version)-Setup-x64.exe"
+    if ($report.installer_url -cne $expectedInstallerUrl) {
+        throw 'Validation evidence must identify the official installer for the exact locked release tag and version.'
     }
     if ($report.installer_sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw 'Validation evidence must provide the actual installer SHA-256.'
+    }
+    if ($PreflightOnly) {
+        Write-Output 'Build gate passed: the run-bound native validation manifest is valid.'
+        return
     }
 
     $choco = Get-Command 'choco.exe', 'choco' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -85,7 +87,7 @@ try {
         New-Item -ItemType Directory -Path $stagedPackage -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $sourcePackage 'vitte.nuspec') -Destination $stagedPackage
         Copy-Item -LiteralPath (Join-Path $sourcePackage 'tools') -Destination $stagedPackage -Recurse
-        Invoke-WebRequest -Uri $report.installer_url -OutFile $downloadPath
+        Invoke-WebRequest -Uri $report.installer_url -OutFile $downloadPath -UseBasicParsing
         $actualHash = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -ne $report.installer_sha256.ToLowerInvariant()) { throw 'Downloaded official installer SHA-256 does not match the validation report.' }
 

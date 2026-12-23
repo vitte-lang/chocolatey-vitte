@@ -50,6 +50,8 @@ try {
     Set-ItemProperty -LiteralPath $markerPath -Name TransactionState -Value 'upgrade-pending'
     Set-ItemProperty -LiteralPath $markerPath -Name RollbackLocation -Value $backupRoot
     Set-ItemProperty -LiteralPath $markerPath -Name TargetPackageVersion -Value '2.0.0'
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallerStarted -Value 1
+    [IO.File]::WriteAllText((Join-Path $backupRoot 'machine-path.txt'), 'C:\Before;C:\Shared')
 
     $pending = Get-ItemProperty -LiteralPath $markerPath
     $restored = Restore-VitteUpgradeTransaction -Marker $pending -InstallRoot $installRoot `
@@ -60,6 +62,36 @@ try {
     Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $markerPath).PSObject.Properties['TransactionState']) -Message 'The restored marker retained pending transaction state.'
     Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $markerPath).PSObject.Properties['RollbackLocation']) -Message 'The restored marker retained a stale rollback location.'
     Assert-Lifecycle -Condition (-not (Test-Path -LiteralPath $backupRoot)) -Message 'A completed rollback retained its snapshot.'
+    $restoredPath = Get-VitteRestoredMachinePath -PathBeforeUpgrade "$installRoot\bin;C:\Before" `
+        -CurrentMachinePath 'C:\Before;C:\After' -InstallRoot $installRoot
+    Assert-Lifecycle -Condition ($restoredPath -ceq "C:\Before;C:\After;$installRoot\bin") `
+        -Message 'PATH recovery did not restore the Vitte entry while preserving unrelated PATH changes.'
+    $unchangedPath = Get-VitteRestoredMachinePath -PathBeforeUpgrade "$installRoot\bin;C:\Before" `
+        -CurrentMachinePath "C:\Before;$installRoot\bin;C:\After" -InstallRoot $installRoot
+    Assert-Lifecycle -Condition ($unchangedPath -ceq "C:\Before;$installRoot\bin;C:\After") `
+        -Message 'PATH recovery duplicated an existing Vitte entry.'
+
+    $backupRoot = Join-Path ([IO.Path]::GetTempPath()) ('vitte-choco-upgrade-' + [Guid]::NewGuid().ToString('N'))
+    $backupInstallRoot = Join-Path $backupRoot 'Vitte'
+    New-Item -ItemType Directory -Path $backupInstallRoot -Force | Out-Null
+    Get-ChildItem -LiteralPath $installRoot -Force | Copy-Item -Destination $backupInstallRoot -Recurse -Force
+    & $reg.Source 'export' $markerRegPath (Join-Path $backupRoot 'marker.reg') '/y' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not export the pre-start upgrade marker.' }
+    & $reg.Source 'export' $uninstallRegPath (Join-Path $backupRoot 'uninstall.reg') '/y' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not export the pre-start uninstall registration.' }
+    Set-ItemProperty -LiteralPath $markerPath -Name TransactionState -Value 'upgrade-pending'
+    Set-ItemProperty -LiteralPath $markerPath -Name RollbackLocation -Value $backupRoot
+    Set-ItemProperty -LiteralPath $markerPath -Name TargetPackageVersion -Value '3.0.0'
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallerStarted -Value 0
+    [IO.File]::WriteAllText((Join-Path $installRoot 'created-before-launch.txt'), 'preserve')
+    $notStarted = Restore-VitteUpgradeTransaction -Marker (Get-ItemProperty -LiteralPath $markerPath) `
+        -InstallRoot $installRoot -MarkerPath $markerPath -UninstallPath $uninstallPath
+    Assert-Lifecycle -Condition ($notStarted -and
+        (Test-Path -LiteralPath (Join-Path $installRoot 'created-before-launch.txt')) -and
+        -not (Get-ItemProperty -LiteralPath $markerPath).PSObject.Properties['TransactionState']) `
+        -Message 'Recovery restored over files or left a pending transaction when the installer had not started.'
+    Assert-Lifecycle -Condition (-not (Test-Path -LiteralPath $backupRoot)) `
+        -Message 'A pre-start transaction cleanup retained its unused snapshot.'
 
     $userFilesRoot = Join-Path $temporary 'Vitte-user-files'
     New-Item -ItemType Directory -Path $userFilesRoot -Force | Out-Null
@@ -79,6 +111,18 @@ try {
     Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue)) -Message 'Package cleanup retained the ownership marker.'
     Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue)) -Message 'Package cleanup retained a stale uninstall registration.'
 
+    $absentInstallRoot = Join-Path $temporary 'deleted-install'
+    New-Item -Path $markerPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallLocation -Value $absentInstallRoot
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallSource -Value 'Chocolatey'
+    New-Item -Path $uninstallPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $uninstallPath -Name DisplayName -Value 'Vitte'
+    Set-ItemProperty -LiteralPath $uninstallPath -Name InstallLocation -Value $absentInstallRoot
+    Set-ItemProperty -LiteralPath $uninstallPath -Name UninstallString -Value (Join-Path $absentInstallRoot 'uninstall.exe')
+    Complete-VitteChocolateyUninstall -InstallRoot $absentInstallRoot -MarkerPath $markerPath -UninstallPath $uninstallPath
+    Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue)) `
+        -Message 'Uninstall left a matching stale registration after the owned install directory was deleted.'
+
     New-Item -Path $markerPath -Force | Out-Null
     Set-ItemProperty -LiteralPath $markerPath -Name InstallLocation -Value (Join-Path $temporary 'absent')
     Set-ItemProperty -LiteralPath $markerPath -Name InstallSource -Value 'Chocolatey'
@@ -87,7 +131,41 @@ try {
         -InstallRoot (Join-Path $temporary 'absent') -MarkerPath $markerPath -UninstallPath $uninstallPath
     Assert-Lifecycle -Condition (-not (Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue)) -Message 'Fresh-install rollback recovery retained its marker.'
 
-    Write-Output 'Lifecycle recovery, stale registration, and user-data preservation tests passed.'
+    $manualInstallRoot = Join-Path $temporary 'manual-install'
+    New-Item -ItemType Directory -Path $manualInstallRoot -Force | Out-Null
+    $manualFile = Join-Path $manualInstallRoot 'keep.txt'
+    [IO.File]::WriteAllText($manualFile, 'preserve')
+    New-Item -Path $markerPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallLocation -Value $manualInstallRoot
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallSource -Value 'Chocolatey'
+    Set-ItemProperty -LiteralPath $markerPath -Name FreshRollbackPending -Value 1
+    Set-ItemProperty -LiteralPath $markerPath -Name FreshInstallerStarted -Value 0
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallClaimId -Value ([Guid]::NewGuid().ToString('N'))
+    New-Item -Path $uninstallPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $uninstallPath -Name DisplayName -Value 'Vitte'
+    Set-ItemProperty -LiteralPath $uninstallPath -Name InstallLocation -Value $manualInstallRoot
+    Set-ItemProperty -LiteralPath $uninstallPath -Name UninstallString -Value (Join-Path $manualInstallRoot 'uninstall.exe')
+    Complete-VitteFreshRollback -Marker (Get-ItemProperty -LiteralPath $markerPath) `
+        -InstallRoot $manualInstallRoot -MarkerPath $markerPath -UninstallPath $uninstallPath
+    Assert-Lifecycle -Condition (Test-Path -LiteralPath $manualFile -PathType Leaf) `
+        -Message 'Recovery removed files when the Chocolatey installer had not started.'
+    Assert-Lifecycle -Condition (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue) `
+        -Message 'Recovery removed a concurrent manual installation registration.'
+
+    $script:capturedPackageExitCode = 0
+    function Set-PowerShellExitCode {
+        param([int]$ExitCode)
+        $script:capturedPackageExitCode = $ExitCode
+    }
+    New-Item -Path $markerPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallLocation -Value $manualInstallRoot
+    Set-ItemProperty -LiteralPath $markerPath -Name InstallSource -Value 'Chocolatey'
+    Set-VitteUninstallPendingReboot -MarkerPath $markerPath
+    Assert-Lifecycle -Condition ($script:capturedPackageExitCode -eq 3010 -and
+        (Get-ItemProperty -LiteralPath $markerPath).UninstallPendingReboot -eq 1) `
+        -Message 'Uninstall recovery did not preserve the reboot-required exit code and marker.'
+
+    Write-Output 'Lifecycle recovery, rollback safety, reboot status, PATH restoration, and user-data preservation tests passed.'
 } finally {
     Remove-Item -LiteralPath $registryRoot -Recurse -Force -ErrorAction SilentlyContinue
     if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) {

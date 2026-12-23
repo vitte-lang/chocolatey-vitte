@@ -57,8 +57,9 @@ if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
 Set-ItemProperty -LiteralPath $markerPath -Name UninstallStarted -Value 1
 $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
 if ($process.ExitCode -eq 3010) {
-    Set-ItemProperty -LiteralPath $markerPath -Name UninstallPendingReboot -Value 1
-    throw 'Vitte uninstall requires a reboot. The Chocolatey package and ownership marker are retained; rerun choco uninstall after reboot.'
+    Set-VitteUninstallPendingReboot -MarkerPath $markerPath
+    Write-Output 'Vitte uninstall requires a reboot. The package and ownership marker are retained; rerun choco uninstall after reboot.'
+    return
 }
 if ($process.ExitCode -ne 0) { throw "Vitte uninstaller failed with exit code $($process.ExitCode)." }
 if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
