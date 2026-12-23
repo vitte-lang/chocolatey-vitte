@@ -62,9 +62,6 @@ if ($process.ExitCode -eq 3010) {
     return
 }
 if ($process.ExitCode -ne 0) { throw "Vitte uninstaller failed with exit code $($process.ExitCode)." }
-if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
-    throw 'The Vitte uninstaller returned success but remains present; the ownership marker was preserved.'
-}
 Complete-VitteChocolateyUninstall -InstallRoot $installRoot -MarkerPath $markerPath
 Write-Output 'Removed the Chocolatey-owned uninstall registration; any remaining user files were preserved.'
 } finally {
