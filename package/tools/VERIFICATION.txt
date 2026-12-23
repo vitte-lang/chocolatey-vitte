@@ -1,0 +1,9 @@
+STATUS: NOT PUBLISHED
+
+No native Windows Vitte installer has passed PE/COFF build, install, execution,
+upgrade, and uninstall validation. Consequently this candidate has no installer
+URL or installer SHA-256 and must not be packed or pushed to Chocolatey.
+
+Upstream source: https://github.com/vitte-lang/vitte
+Official Chocolatey ID availability was checked against the public v2 API on
+2026-12-23; the query returned HTTP 200 with no matching package entries.

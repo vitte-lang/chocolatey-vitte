@@ -1,0 +1,105 @@
+[CmdletBinding()]
+param(
+    [string]$ValidationManifest = (Join-Path $PSScriptRoot '..\artifacts\windows-validation.json'),
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\artifacts'),
+    [switch]$PreflightOnly
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+
+try {
+    $manifestPath = [IO.Path]::GetFullPath($ValidationManifest)
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        if ($PreflightOnly) {
+            Write-Output 'Build gate correctly blocks: no native Windows validation manifest is present.'
+            return
+        }
+        throw 'No native Windows validation manifest is present; refusing to build a Chocolatey package.'
+    }
+
+    $report = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $lock = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {
+        if ($line -match '^([^=]+)=(.*)$') { $lock[$Matches[1]] = $Matches[2] }
+    }
+    $expectedChecks = @(
+        'compiler_starts',
+        'qbe_emits_amd64_win_assembly',
+        'assembler_generates_pe_coff_objects',
+        'linker_generates_pe',
+        'generated_executable_runs',
+        'compiler_only_smoke',
+        'memory_runtime',
+        'external_calls'
+    )
+    if ($report.schema_version -ne 1 -or $report.product -ne 'Vitte' -or
+        $report.native_windows -ne $true -or $report.architecture -ne 'x86_64' -or
+        $report.version -ne $lock['upstream_version'] -or
+        $report.package_version -ne $lock['chocolatey_version'] -or
+        $report.source_revision -ne $lock['upstream_commit']) {
+        throw 'Validation evidence does not match the locked Vitte release, architecture, and source revision.'
+    }
+    foreach ($check in $expectedChecks) {
+        if ($report.checks.$check -ne $true) { throw "Native validation is incomplete: checks.$check must be true." }
+    }
+    if ($report.installer_url -notmatch '^https://github\.com/vitte-lang/vitte/releases/download/[^/]+/Vitte-[^/]+-Setup-x64\.exe$') {
+        throw 'Validation evidence must identify the official HTTPS Vitte x64 installer.'
+    }
+    if ($report.installer_sha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw 'Validation evidence must provide the actual installer SHA-256.'
+    }
+
+    $choco = Get-Command 'choco.exe', 'choco' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $choco) { throw 'Chocolatey CLI is required to create a .nupkg.' }
+
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('vitte-choco-' + [Guid]::NewGuid().ToString('N'))
+    $sourcePackage = Join-Path $root 'package'
+    $stagedPackage = Join-Path $temporary 'package'
+    $downloadPath = Join-Path $temporary 'Vitte-Setup-x64.exe'
+    try {
+        New-Item -ItemType Directory -Path $stagedPackage -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $sourcePackage 'vitte.nuspec') -Destination $stagedPackage
+        Copy-Item -LiteralPath (Join-Path $sourcePackage 'tools') -Destination $stagedPackage -Recurse
+        Invoke-WebRequest -Uri $report.installer_url -OutFile $downloadPath
+        $actualHash = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $report.installer_sha256.ToLowerInvariant()) { throw 'Downloaded official installer SHA-256 does not match the validation report.' }
+
+        $toolDirectory = Join-Path $stagedPackage 'tools'
+        $releaseMetadata = [ordered]@{
+            schema_version = 1
+            upstream_version = [string]$report.version
+            chocolatey_version = [string]$report.package_version
+            installer_url = [string]$report.installer_url
+            installer_sha256 = $actualHash
+            source_revision = [string]$report.source_revision
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $toolDirectory 'vitte-release.json'), $releaseMetadata + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        $nuspecPath = Join-Path $stagedPackage 'vitte.nuspec'
+        $nuspec = Get-Content -LiteralPath $nuspecPath -Raw
+        $nuspec = [regex]::Replace($nuspec, '<version>[^<]+</version>', "<version>$($report.package_version)</version>", 1)
+        [IO.File]::WriteAllText($nuspecPath, $nuspec, [Text.UTF8Encoding]::new($false))
+
+        $output = [IO.Path]::GetFullPath($OutputDirectory)
+        New-Item -ItemType Directory -Path $output -Force | Out-Null
+        $packagePath = Join-Path $output "vitte.$($report.package_version).nupkg"
+        if (Test-Path -LiteralPath $packagePath) { throw "Refusing to overwrite an existing Chocolatey package: $packagePath" }
+        Push-Location $stagedPackage
+        try {
+            & $choco.Source 'pack' 'vitte.nuspec' '--outputdirectory' $output
+            if ($LASTEXITCODE -ne 0) { throw "choco pack failed with exit code $LASTEXITCODE." }
+        } finally {
+            Pop-Location
+        }
+        if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) { throw 'choco pack did not create its expected package.' }
+        $packageHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText($packagePath + '.sha256', "$packageHash  $([IO.Path]::GetFileName($packagePath))`n", [Text.Encoding]::ASCII)
+        Write-Output "Built validated package: $packagePath"
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
+    }
+} catch {
+    [Console]::Error.WriteLine(('Chocolatey package build blocked: ' + $_.Exception.Message))
+    exit 3
+}

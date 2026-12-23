@@ -1,0 +1,4 @@
+No compiler or runtime payload is distributed by this candidate package.
+
+The upstream Vitte project licenses are published in its LICENSE and COPYING
+files: https://github.com/vitte-lang/vitte
