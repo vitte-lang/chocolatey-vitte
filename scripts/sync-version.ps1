@@ -127,16 +127,19 @@ function Write-AtomicText {
         [Parameter(Mandatory = $true)][string]$Content
     )
     $directory = Split-Path -Parent $Path
-    $temporary = Join-Path $directory ('.' + [IO.Path]::GetFileName($Path) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $suffix = [Guid]::NewGuid().ToString('N')
+    $temporary = Join-Path $directory ('.' + [IO.Path]::GetFileName($Path) + '.' + $suffix + '.tmp')
+    $backup = Join-Path $directory ('.' + [IO.Path]::GetFileName($Path) + '.' + $suffix + '.bak')
     try {
         [IO.File]::WriteAllText($temporary, $Content, [Text.UTF8Encoding]::new($false))
         if ([IO.File]::Exists($Path)) {
-            [IO.File]::Replace($temporary, $Path, $null)
+            [IO.File]::Replace($temporary, $Path, $backup)
         } else {
             [IO.File]::Move($temporary, $Path)
         }
     } finally {
         if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+        if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
     }
 }
 
@@ -217,7 +220,8 @@ try {
     $updatedNuspec = [regex]::Replace($nuspecContent, '<version>[^<]+</version>', "<version>$packageVersion</version>", 1)
     $originalLock = [IO.File]::ReadAllText($lockPath)
     $originalNuspec = [IO.File]::ReadAllText($nuspecPath)
-    if ($originalLock -ceq $lockContent -and $originalNuspec -ceq $updatedNuspec) {
+    $normalizedOriginalLock = $originalLock -replace "`r`n?", "`n"
+    if ($normalizedOriginalLock -ceq $lockContent -and $originalNuspec -ceq $updatedNuspec) {
         Write-Output "Upstream metadata is already current: $($lock['upstream_version']) => $packageVersion."
         return
     }
