@@ -8,6 +8,17 @@
 - Default branch: `main`; the packaging work is in review on PR #1:
   <https://github.com/vitte-lang/chocolatey-vitte/pull/1>
 - PR branch: `feat/initial-chocolatey-package-review`
+- Git history repair (2026-12-23): `main` (`65f0bb5`) is an ancestor of the
+  reviewed branch. The obsolete `feat/initial-chocolatey-package` was an
+  unrelated one-commit root (`eed3928`) whose tree exactly matches the package
+  baseline commit `7f29061` already on the reviewed branch. It had no unique
+  file changes and no other PR referenced it. Before removing its remote ref,
+  backup branches were pushed for `main`, the orphan, and the reviewed head:
+  `backup/chocolatey-vitte-pre-repair-main`,
+  `backup/chocolatey-vitte-pre-repair-orphan`, and
+  `backup/chocolatey-vitte-pre-repair-review`. No force-push or changes to
+  `main` were made. The original remote branch was deleted; its local
+  worktree remains available.
 - Sourcery reported 21 findings. This revision addresses the identified
   publishing, synchronization, versioning, install rollback, uninstall,
   idempotency, and regression-test issues. A later review reported 16
