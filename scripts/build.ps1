@@ -31,7 +31,8 @@ try {
     }
 
     $report = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or
+    if (-not $report -or -not $report.PSObject.Properties['checks'] -or -not $report.checks -or
+        -not $report.PSObject.Properties['prerelease'] -or
         $report.prerelease -isnot [bool]) {
         throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.'
     }
