@@ -2,6 +2,30 @@
 
 **Status: blocked; no Chocolatey package has been built or published.**
 
+## GitHub repository and review
+
+- Public repository: <https://github.com/vitte-lang/chocolatey-vitte>
+- Default branch: `main` (bootstrap baseline only; packaging remains in review).
+- Bootstrap commit: `65f0bb5`.
+- Requested packaging commit: `7f29061`.
+- Draft PR: <https://github.com/vitte-lang/chocolatey-vitte/pull/1>
+- `main` requires a pull request, one approval, resolved conversations, and
+  the Windows 2022 metadata plus Windows 2022/2025 gate checks. Force pushes
+  and deletion are disabled.
+- Current PR checks validate metadata/refusal gates only; they do not compile
+  or install Vitte on Windows.
+
+## CI results
+
+On packaging commit `7f29061`:
+
+- Metadata/build-gate workflow: **passed** on Windows Server 2022.
+- Gate-test workflow: **passed** on Windows Server 2022 and 2025, including
+  Windows PowerShell 5.1 and PowerShell 7.
+- These checks cover nuspec/version consistency, PowerShell syntax, and
+  refusal when native Windows evidence is absent. They did **not** build a
+  `.nupkg`, run the Vitte compiler, or test install/upgrade/uninstall.
+
 ## Version and source
 
 - Upstream: `https://github.com/vitte-lang/vitte`
