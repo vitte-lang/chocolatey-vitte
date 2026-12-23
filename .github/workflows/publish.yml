@@ -36,8 +36,11 @@ jobs:
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'vitte-chocolatey-publisher' }
           $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:VALIDATION_RUN_ID"
           if ($run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
-              $run.head_branch -cne 'main' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
-            throw 'Publication requires a successful native-validation workflow run from protected main.'
+              $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+              $run.head_branch -cne 'main' -or $run.event -notin @('push', 'workflow_dispatch') -or
+              $run.head_sha -cne $env:GITHUB_SHA -or
+              $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+            throw 'Publication requires a fresh successful native-validation run on this repository main branch.'
           }
       - name: Download the tested package and evidence from that run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

@@ -1,4 +1,22 @@
 $ErrorActionPreference = 'Stop'
+$recoveryPath = Join-Path $PSScriptRoot 'vitte-recovery.ps1'
+. $recoveryPath
+$markerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte'
+$installRoot = Get-VitteExpectedInstallRoot
+$recoveryMarker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
+if ($recoveryMarker) {
+    if ([IO.Path]::GetFullPath([string]$recoveryMarker.InstallLocation) -cne $installRoot -or
+        $recoveryMarker.InstallSource -cne 'Chocolatey') {
+        throw 'The Chocolatey ownership marker points outside the expected Vitte install directory.'
+    }
+    if ($recoveryMarker.FreshRollbackPending -eq 1) {
+        Complete-VitteFreshRollback -Marker $recoveryMarker
+    } elseif ($recoveryMarker.TransactionState -eq 'upgrade-pending') {
+        if (-not (Restore-VitteUpgradeTransaction -Marker $recoveryMarker)) {
+            throw 'The pending Vitte upgrade transaction could not be recovered.'
+        }
+    }
+}
 $releasePath = Join-Path $PSScriptRoot 'vitte-release.json'
 if (-not (Test-Path -LiteralPath $releasePath -PathType Leaf)) {
     throw 'This candidate package has no verified release metadata. No Vitte files were installed.'
@@ -18,14 +36,16 @@ if ($release.schema_version -ne 1 -or $release.upstream_version -notmatch '^[0-9
 
 $markerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte'
 $uninstallPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
-$installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Vitte'
+$installRoot = Get-VitteExpectedInstallRoot
 $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
 $existingUninstall = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
-if ($marker -and -not $existingUninstall -and
+if ($marker -and
     [IO.Path]::GetFullPath([string]$marker.InstallLocation) -ceq [IO.Path]::GetFullPath($installRoot) -and
     $marker.InstallSource -ceq 'Chocolatey' -and -not (Test-Path -LiteralPath $installRoot)) {
+    Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot
     Remove-Item -LiteralPath $markerPath -Recurse -Force
     $marker = $null
+    $existingUninstall = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
 }
 if ($existingUninstall -and -not $marker) {
     throw 'A Vitte installation exists but is not owned by this Chocolatey package; refusing to overwrite it.'
@@ -53,7 +73,7 @@ function Set-VitteChocolateyMarker {
     if ($marker) {
         $previousValues = @{}
         foreach ($name in $Values.Keys) {
-            $previousValues[$name] = [string]$marker.$name
+            $previousValues[$name] = if ($marker.PSObject.Properties[$name]) { [string]$marker.$name } else { $null }
         }
         try {
             foreach ($name in $Values.Keys) {
@@ -67,7 +87,11 @@ function Set-VitteChocolateyMarker {
             $markerFailure = $_.Exception.Message
             try {
                 foreach ($name in $previousValues.Keys) {
-                    Set-ItemProperty -LiteralPath $markerPath -Name $name -Value $previousValues[$name]
+                    if ($null -eq $previousValues[$name]) {
+                        Remove-ItemProperty -LiteralPath $markerPath -Name $name -ErrorAction SilentlyContinue
+                    } else {
+                        Set-ItemProperty -LiteralPath $markerPath -Name $name -Value $previousValues[$name]
+                    }
                 }
             } catch {
                 throw "Could not update the ownership marker ('$markerFailure') or restore its prior values ('$($_.Exception.Message)')."
@@ -117,10 +141,16 @@ if ($marker) {
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $upgradeMarkerRegistry -PathType Leaf)) {
             throw 'Could not back up the existing Chocolatey ownership marker.'
         }
+        Set-VitteChocolateyMarker -Values @{
+            RollbackLocation = $upgradeBackupRoot
+            TargetPackageVersion = [string]$release.chocolatey_version
+        }
+        Set-VitteChocolateyMarker -Values @{ TransactionState = 'upgrade-pending' }
     } catch {
         if (Test-Path -LiteralPath $upgradeBackupRoot -PathType Container) {
             Remove-Item -LiteralPath $upgradeBackupRoot -Recurse -Force
         }
+        Remove-ItemProperty -LiteralPath $markerPath -Name 'TransactionState', 'RollbackLocation', 'TargetPackageVersion' -ErrorAction SilentlyContinue
         throw "Could not create an upgrade rollback snapshot; no upgrade was started. $($_.Exception.Message)"
     }
 }
@@ -153,6 +183,10 @@ try {
         SourceRevision = [string]$release.source_revision
         InstallSource = 'Chocolatey'
     }
+    if ($marker -and $upgradeBackupRoot) {
+        Remove-ItemProperty -LiteralPath $markerPath -Name 'TransactionState' -ErrorAction Stop
+        Remove-ItemProperty -LiteralPath $markerPath -Name 'RollbackLocation', 'TargetPackageVersion' -ErrorAction SilentlyContinue
+    }
 } catch {
     $originalFailure = $_.Exception.Message
     if ($marker -and $upgradeBackupRoot) {
@@ -161,7 +195,7 @@ try {
             if (Test-Path -LiteralPath $currentUninstaller -PathType Leaf) {
                 $rollback = Start-Process -FilePath $currentUninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
                 if ($rollback.ExitCode -eq 3010) {
-                    throw "Rollback requires a reboot; preserve the verified backup at $upgradeBackupRoot and rerun recovery after reboot."
+                    throw "Rollback requires a reboot; the transaction marker preserves the verified backup at $upgradeBackupRoot. Retry the Chocolatey operation after reboot to recover."
                 }
                 if ($rollback.ExitCode -ne 0) { throw "The failed upgrade uninstaller returned $($rollback.ExitCode)." }
             }
@@ -177,13 +211,28 @@ try {
         } catch {
             throw "Upgrade failed: $originalFailure. Automatic rollback failed: $($_.Exception.Message). Preserve the backup at $upgradeBackupRoot for recovery."
         }
-    } elseif (Test-Path -LiteralPath (Join-Path $installRoot 'uninstall.exe') -PathType Leaf) {
-        $rollback = Start-Process -FilePath (Join-Path $installRoot 'uninstall.exe') -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
-        if ($rollback.ExitCode -eq 3010) {
-            throw "Installation failed: $originalFailure. Rollback is pending reboot; run the Vitte uninstaller after reboot."
-        }
-        if ($rollback.ExitCode -ne 0) {
-            throw "Installation failed and rollback also failed with exit code $($rollback.ExitCode); preserve the installation for manual recovery. Original error: $originalFailure"
+    } elseif (-not $marker) {
+        try {
+            $freshUninstaller = Join-Path $installRoot 'uninstall.exe'
+            if (Test-Path -LiteralPath $freshUninstaller -PathType Leaf) {
+                $rollback = Start-Process -FilePath $freshUninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
+                if ($rollback.ExitCode -eq 3010) {
+                    Set-VitteChocolateyMarker -Values @{
+                        InstallLocation = $installRoot
+                        SourceVersion = [string]$release.upstream_version
+                        PackageVersion = [string]$release.chocolatey_version
+                        SourceRevision = [string]$release.source_revision
+                        InstallSource = 'Chocolatey'
+                        FreshRollbackPending = 1
+                    }
+                    throw 'Fresh-install rollback requires a reboot; the recovery marker will resume cleanup on the next Chocolatey operation.'
+                }
+            }
+            if (Test-Path -LiteralPath $installRoot) { Remove-Item -LiteralPath $installRoot -Recurse -Force }
+            if (Test-Path -LiteralPath $installRoot) { throw 'Fresh-install rollback left files behind.' }
+            Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot
+        } catch {
+            throw "Installation failed: $originalFailure. Fresh-install cleanup failed: $($_.Exception.Message)"
         }
     }
     if (-not $marker -and (Test-Path -LiteralPath $markerPath)) {

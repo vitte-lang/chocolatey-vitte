@@ -21,6 +21,15 @@ try {
     $fakeReport = Join-Path $temporary 'caller-supplied.validation.json'
     [IO.File]::WriteAllText($fakePackage, 'not a package')
     [IO.File]::WriteAllText($fakeReport, '{}')
+    $fabricatedBuildOutput = Join-Path $temporary 'fabricated-build'
+    $fabricatedBuild = Invoke-VittePowerShellScript -ScriptPath (Join-Path $root 'scripts\build.ps1') -Arguments @(
+        '-ValidationManifest', $fakeReport, '-OutputDirectory', $fabricatedBuildOutput
+    )
+    if ($fabricatedBuild.ExitCode -eq 0 -or $fabricatedBuild.Output -notmatch 'trusted native-validation workflow') {
+        throw "A caller-supplied validation manifest passed the package build gate (exit $($fabricatedBuild.ExitCode)): $($fabricatedBuild.Output)"
+    }
+    if (Test-Path -LiteralPath $fabricatedBuildOutput) { throw 'A rejected validation manifest created a build output directory.' }
+
     $originalToken = $env:GITHUB_TOKEN
     $originalRepository = $env:GITHUB_REPOSITORY
     try {

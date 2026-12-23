@@ -24,7 +24,7 @@ function ConvertTo-ChocolateyVersion {
     )
 
     $value = $SourceVersion.Trim()
-    $label = ''
+    $labelParts = @()
     $canonicalParts = @()
     if ($value -match '^(\d+)\.(\d+)_(\d+)\.(\d+)_(\d+)$') {
         $major = [System.Numerics.BigInteger]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
@@ -68,7 +68,12 @@ function ConvertTo-ChocolateyVersion {
         } else {
             $parts = @($Matches[1], $Matches[2], $Matches[3])
         }
-        $label = [string]$Matches[5]
+        $sourcePrerelease = [string]$Matches[5]
+        if ($sourcePrerelease) {
+            $sourceLabelBytes = [Text.Encoding]::UTF8.GetBytes($sourcePrerelease)
+            $sourceLabel = [BitConverter]::ToString($sourceLabelBytes).Replace('-', '').ToLowerInvariant()
+            $labelParts += "source.$sourceLabel"
+        }
     } else {
         throw "Unsupported upstream version format: '$value'."
     }
@@ -85,12 +90,20 @@ function ConvertTo-ChocolateyVersion {
         $tagBytes = [Text.Encoding]::UTF8.GetBytes($PrereleaseTag)
         $tagLabel = [BitConverter]::ToString($tagBytes).Replace('-', '').ToLowerInvariant()
         if (-not $tagLabel) { throw 'The upstream prerelease tag cannot be empty.' }
-        if ($label) { $label += '.' }
-        $label += "upstream.$tagLabel"
+        $labelParts += "upstream.$tagLabel"
     }
     $normalized = $parts -join '.'
-    if ($label) { $normalized += "-$($label.ToLowerInvariant())" }
+    if ($labelParts.Count -gt 0) { $normalized += "-$($labelParts -join '.')" }
     return $normalized
+}
+
+function Get-SourceVersionFamily {
+    param([Parameter(Mandatory = $true)][string]$SourceVersion)
+    if ($SourceVersion -match '^\d+\.\d+_\d+\.\d+_\d+$') { return 'custom-five' }
+    if ($SourceVersion -match '^\d+\.\d+_\d+\.\d+$') { return 'custom-four' }
+    if ($SourceVersion -match '^\d+\.\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { return 'semver-four' }
+    if ($SourceVersion -match '^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { return 'semver-three' }
+    throw "Unsupported upstream version format: '$SourceVersion'."
 }
 
 function Read-VitteLock {
@@ -199,12 +212,25 @@ try {
     if ($Version.Trim() -cne $lock['upstream_version'] -and (-not $Tag -or -not $Commit)) {
         throw 'Changing the upstream version requires its matching release tag and commit SHA.'
     }
+    if ((Get-SourceVersionFamily -SourceVersion $Version) -ne
+        (Get-SourceVersionFamily -SourceVersion $lock['upstream_version'])) {
+        throw 'An upstream version-format transition requires a reviewed package-version migration; refusing a possible Chocolatey downgrade.'
+    }
     if ($Tag -and $Tag -notmatch '^[A-Za-z0-9._-]+$') { throw 'Upstream release tag contains unsupported characters.' }
     if ($Commit -and $Commit -notmatch '^[0-9a-fA-F]{40}$') { throw 'Upstream commit must be a full 40-character Git SHA.' }
     $effectiveTag = if ($Tag) { $Tag } else { $lock['upstream_tag'] }
     $effectiveCommit = if ($Commit) { $Commit.ToLowerInvariant() } else { $lock['upstream_commit'] }
-    $effectivePrerelease = if ($Prerelease) { 'true' } else { 'false' }
-    $prereleaseTag = if ($Prerelease) { $effectiveTag } else { '' }
+    $isPrerelease = $Prerelease -or (
+        -not $Tag -and -not $Commit -and
+        $Version.Trim() -ceq $lock['upstream_version'] -and
+        $lock['upstream_prerelease'] -eq 'true'
+    )
+    $effectivePrerelease = if ($isPrerelease) { 'true' } else { 'false' }
+    $prereleaseTag = if ($isPrerelease) { $effectiveTag } else { '' }
+    if (-not $isPrerelease -and $Version.Trim() -ceq $lock['upstream_version'] -and
+        ($effectiveTag -cne $lock['upstream_tag'] -or $effectiveCommit -cne $lock['upstream_commit'])) {
+        throw 'A stable upstream release must advance VERSION before its tag or commit can change; refusing a Chocolatey version collision.'
+    }
     $packageVersion = ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $prereleaseTag
 
     $lock['upstream_version'] = $Version.Trim()

@@ -17,9 +17,12 @@ try {
     $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vitte-chocolatey-publisher' }
     $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$ValidationRunId"
     if ($run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
-        $run.head_branch -cne 'main' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+        $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+        $run.head_branch -cne 'main' -or $run.event -notin @('push', 'workflow_dispatch') -or
+        $run.head_sha -cne $env:GITHUB_SHA -or
+        $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
         $run.id.ToString() -cne $ValidationRunId) {
-        throw 'Only an artifact from a successful native-validation workflow run on protected main may be published.'
+        throw 'Only a fresh artifact from a successful native-validation workflow run on this repository main branch may be published.'
     }
     $report = Get-Content -LiteralPath $ValidationManifest -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or

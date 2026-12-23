@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+$recoveryPath = Join-Path $PSScriptRoot 'vitte-recovery.ps1'
+. $recoveryPath
 $markerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte'
 $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
 if (-not $marker) {
@@ -6,12 +8,23 @@ if (-not $marker) {
     return
 }
 
-$expectedRoot = [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Vitte'))
+$expectedRoot = Get-VitteExpectedInstallRoot
 $installRoot = [IO.Path]::GetFullPath([string]$marker.InstallLocation)
 if ($installRoot -cne $expectedRoot -or $marker.InstallSource -cne 'Chocolatey') {
     throw 'The Chocolatey ownership marker is invalid; refusing to remove files outside the expected Vitte directory.'
 }
+if ($marker.FreshRollbackPending -eq 1) {
+    Complete-VitteFreshRollback -Marker $marker
+    Write-Output 'Completed the interrupted fresh-install rollback.'
+    return
+}
+if ($marker.TransactionState -eq 'upgrade-pending') {
+    if (-not (Restore-VitteUpgradeTransaction -Marker $marker)) { throw 'The pending Vitte upgrade transaction could not be recovered.' }
+    $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
+    if (-not $marker) { throw 'Upgrade recovery did not restore the prior Chocolatey ownership marker.' }
+}
 if (-not (Test-Path -LiteralPath $installRoot -PathType Container)) {
+    Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot
     Remove-Item -LiteralPath $markerPath -Force
     Write-Output 'The owned install directory is already absent; removed the stale ownership marker.'
     return
@@ -33,8 +46,7 @@ if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
 $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
 if ($process.ExitCode -eq 3010) {
     Set-ItemProperty -LiteralPath $markerPath -Name UninstallPendingReboot -Value 1
-    Write-Output 'Vitte uninstall is pending reboot; the ownership marker is preserved for a safe retry.'
-    return
+    throw 'Vitte uninstall requires a reboot. The Chocolatey package and ownership marker are retained; rerun choco uninstall after reboot.'
 }
 if ($process.ExitCode -ne 0) { throw "Vitte uninstaller failed with exit code $($process.ExitCode)." }
 if (Test-Path -LiteralPath $installRoot) { throw 'Vitte files remain after uninstall; the ownership marker was preserved.' }

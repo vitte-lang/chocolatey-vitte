@@ -38,9 +38,12 @@ release is a prerelease tagged `Experimental_Version`; its source version
 The numeric major component identifies the source-version format, the final
 numeric component is offset so NuGet cannot collapse a trailing zero, and
 five-part source versions use an injective pairing for their year/revision
-pair. Exact UTF-8 tag bytes preserve prerelease identity. Unsupported or
-out-of-range versions fail rather than collide. The original source version,
-tag, commit, and prerelease flag remain in
+pair. Source SemVer prerelease labels and upstream release tags use separate
+UTF-8 hex namespaces, preserving case and preventing label/tag collisions.
+Version-format transitions and stable retags without a source version bump
+fail closed rather than risk a Chocolatey downgrade or collision. Unsupported
+or out-of-range versions fail. The original source version, tag, commit, and
+prerelease flag remain in
 [`SOURCES/upstream.lock`](SOURCES/upstream.lock).
 
 Run the consistency check on PowerShell 7:

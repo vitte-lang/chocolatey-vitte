@@ -19,10 +19,25 @@ try {
         throw 'No native Windows validation manifest is present; refusing to build a Chocolatey package.'
     }
 
+    $expectedWorkflowRef = "$env:GITHUB_REPOSITORY/.github/workflows/native-validation.yml@refs/heads/main"
+    if ($env:GITHUB_ACTIONS -cne 'true' -or
+        $env:GITHUB_REPOSITORY -cne 'vitte-lang/chocolatey-vitte' -or
+        $env:GITHUB_WORKFLOW_REF -cne $expectedWorkflowRef -or
+        $env:GITHUB_REF -cne 'refs/heads/main' -or
+        $env:GITHUB_EVENT_NAME -notin @('push', 'workflow_dispatch') -or
+        $env:GITHUB_RUN_ID -notmatch '^\d+$' -or
+        $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
+        throw 'A package can only be built inside the trusted native-validation workflow on the repository main branch.'
+    }
+
     $report = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or
         $report.prerelease -isnot [bool]) {
         throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.'
+    }
+    if ($report.validation_run_id.ToString() -cne $env:GITHUB_RUN_ID -or
+        $report.validation_run_sha -cne $env:GITHUB_SHA) {
+        throw 'Validation evidence does not belong to this trusted native-validation workflow run and commit.'
     }
     $lock = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {

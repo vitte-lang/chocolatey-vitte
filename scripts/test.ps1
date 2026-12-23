@@ -38,6 +38,12 @@ try {
     if ([string]$zeroBuildSemVer -eq [string]$twoPartMajorSemVer) { throw 'A trailing-zero four-part source version collided after NuGet normalization.' }
     $stableSemVer = & $versionScript -Version '1.2.3' -NormalizeOnly
     Assert-Equal -Expected '1.2.3' -Actual ([string]$stableSemVer).Trim() -Message 'Stable SemVer remains unchanged.'
+    $lowerCasePrerelease = & $versionScript -Version '1.2.3-alpha' -NormalizeOnly
+    $upperCasePrerelease = & $versionScript -Version '1.2.3-Alpha' -NormalizeOnly
+    if ([string]$lowerCasePrerelease -eq [string]$upperCasePrerelease) { throw 'Case-distinct source prerelease identifiers collided.' }
+    $sourceTagLikePrerelease = & $versionScript -Version '1.2.3-upstream.alpha' -NormalizeOnly
+    $tagPrerelease = & $versionScript -Version '1.2.3' -Tag 'alpha' -Prerelease -NormalizeOnly
+    if ([string]$sourceTagLikePrerelease -eq [string]$tagPrerelease) { throw 'Source prerelease labels collided with encoded upstream tags.' }
 
     & $versionScript -Check
 
@@ -71,9 +77,28 @@ try {
         $nuspecBefore -cne [IO.File]::ReadAllText((Join-Path $root 'package\vitte.nuspec'))) {
         throw 'An unchanged sync modified source metadata.'
     }
+    $sameVersionResult = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', $lockValues['upstream_version']
+    )
+    if ($sameVersionResult.ExitCode -ne 0 -or $sameVersionResult.Output -notmatch 'already current') {
+        throw "An unchanged sync without explicit prerelease flags changed the locked release (exit $($sameVersionResult.ExitCode)): $($sameVersionResult.Output)"
+    }
     $staleSource = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @('-Version', '1.1_12.2026_3')
     if ($staleSource.ExitCode -eq 0 -or $staleSource.Output -notmatch 'requires its matching release tag and commit') {
         throw 'A version change without its corresponding tag and commit was not rejected.'
+    }
+    $formatTransition = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', '1.0.13', '-Tag', 'v1.0.13', '-Commit', '0000000000000000000000000000000000000000'
+    )
+    if ($formatTransition.ExitCode -eq 0 -or $formatTransition.Output -notmatch 'version-format transition') {
+        throw 'A source version format transition that could downgrade Chocolatey was not rejected.'
+    }
+    $sameStableVersion = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', $lockValues['upstream_version'], '-Tag', 'Stable_Retag',
+        '-Commit', '0000000000000000000000000000000000000000'
+    )
+    if ($sameStableVersion.ExitCode -eq 0 -or $sameStableVersion.Output -notmatch 'must advance VERSION') {
+        throw 'A stable retag without a source version increment was not rejected.'
     }
 
     $missingManifest = Join-Path $temporary 'missing-validation.json'

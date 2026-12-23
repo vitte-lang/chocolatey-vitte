@@ -22,6 +22,8 @@ jobs:
       GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          token: ${{ secrets.SYNC_PR_TOKEN }}
       - name: Require a token that triggers downstream PR checks
         shell: pwsh
         run: |
@@ -48,10 +50,20 @@ jobs:
             exit 0
           }
           $branch = $env:SYNC_BRANCH
-          git checkout -B $branch
-          git commit -m 'chore: sync upstream Vitte version'
           $remote = git ls-remote --heads origin "refs/heads/$branch"
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the existing synchronization branch.' }
+          if ($remote) {
+            git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the existing synchronization branch.' }
+            git diff --quiet "origin/$branch" -- SOURCES/upstream.lock package/vitte.nuspec
+            if ($LASTEXITCODE -eq 0) {
+              Write-Output 'The desired upstream metadata is already on the synchronization branch.'
+              exit 0
+            }
+            if ($LASTEXITCODE -ne 1) { throw 'Could not compare synchronized metadata with the existing branch.' }
+          }
+          git checkout -B $branch
+          git commit -m 'chore: sync upstream Vitte version'
           if ($remote) {
             $expected = ($remote -split '\s+')[0]
             git push "--force-with-lease=refs/heads/${branch}:$expected" origin "HEAD:refs/heads/$branch"
