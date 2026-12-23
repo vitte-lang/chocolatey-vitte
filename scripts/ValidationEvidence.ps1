@@ -27,6 +27,24 @@ function Assert-VitteTrustedValidationRun {
     }
 }
 
+function Get-VitteTrustedValidationRun {
+    param(
+        [Parameter(Mandatory = $true)][string]$ValidationRunId,
+        [Parameter(Mandatory = $true)][string]$Repository,
+        [Parameter(Mandatory = $true)][string]$WorkflowSha,
+        [Parameter(Mandatory = $true)][hashtable]$Headers,
+        [scriptblock]$Request = {
+            param($Uri, $RequestHeaders)
+            Invoke-RestMethod -Headers $RequestHeaders -Uri $Uri
+        }
+    )
+    $uri = "https://api.github.com/repos/$Repository/actions/runs/$ValidationRunId"
+    $run = & $Request $uri $Headers
+    Assert-VitteTrustedValidationRun -Run $run -ValidationRunId $ValidationRunId `
+        -Repository $Repository -WorkflowSha $WorkflowSha
+    return $run
+}
+
 function Get-VittePublishedPackageHash {
     param(
         [Parameter(Mandatory = $true)][string]$Uri,

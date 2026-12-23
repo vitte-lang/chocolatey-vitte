@@ -53,6 +53,10 @@ try {
     Assert-Equal -Expected '1.2.3-upstream.source-version.alpha.2' -Actual ([string]$alphaTwo).Trim() -Message 'SemVer prerelease identifiers retain their structure.'
     $prereleaseOrdering = & $versionScript -CompareOnly -Version ([string]$alphaTwo).Trim() -OtherVersion ([string]$alphaTen).Trim()
     Assert-Equal -Expected '-1' -Actual ([string]$prereleaseOrdering).Trim() -Message 'Numeric prerelease identifiers preserve upstream SemVer precedence.'
+    $prereleaseToStable = & $versionScript -CompareOnly -Version '1.2.3-alpha' -OtherVersion '1.2.3'
+    $stableToPrerelease = & $versionScript -CompareOnly -Version '1.2.3' -OtherVersion '1.2.3-alpha'
+    Assert-Equal -Expected '-1' -Actual ([string]$prereleaseToStable).Trim() -Message 'Prerelease versions sort below stable versions.'
+    Assert-Equal -Expected '1' -Actual ([string]$stableToPrerelease).Trim() -Message 'Stable versions sort above prerelease versions.'
     $sourceTagLikePrerelease = & $versionScript -Version '1.2.3-upstream.alpha' -NormalizeOnly
     $tagPrerelease = & $versionScript -Version '1.2.3' -Tag 'alpha' -Prerelease -NormalizeOnly
     if ([string]$sourceTagLikePrerelease -eq [string]$tagPrerelease) { throw 'Source prerelease labels collided with encoded upstream tags.' }
@@ -135,6 +139,45 @@ try {
     )
     if ($formatTransition.ExitCode -eq 0 -or $formatTransition.Output -notmatch 'version-format transition') {
         throw 'A source version format transition that could downgrade Chocolatey was not rejected.'
+    }
+    $transitionRoot = Join-Path $temporary 'custom-revision-transition'
+    $transitionScripts = Join-Path $transitionRoot 'scripts'
+    $transitionSources = Join-Path $transitionRoot 'SOURCES'
+    $transitionPackage = Join-Path $transitionRoot 'package'
+    New-Item -ItemType Directory -Path $transitionScripts, $transitionSources, $transitionPackage -Force | Out-Null
+    Copy-Item -LiteralPath $versionScript -Destination (Join-Path $transitionScripts 'sync-version.ps1')
+    $oldChocolateyVersion = ([string](& $versionScript -Version '1.0_12.2026' `
+        -Tag 'Experimental_Version' -Prerelease -NormalizeOnly)).Trim()
+    $transitionLockContent = @(
+        "upstream_repo=$($lockValues['upstream_repo'])"
+        'upstream_version=1.0_12.2026'
+        'upstream_tag=Experimental_Version'
+        "upstream_commit=$('a' * 40)"
+        'upstream_prerelease=true'
+        "chocolatey_version=$oldChocolateyVersion"
+        'native_windows_validated=false'
+    ) -join "`n" + "`n"
+    [IO.File]::WriteAllText((Join-Path $transitionSources 'upstream.lock'), $transitionLockContent, [Text.UTF8Encoding]::new($false))
+    $transitionNuspecContent = [IO.File]::ReadAllText((Join-Path $root 'package\vitte.nuspec'))
+    $transitionNuspecContent = [regex]::Replace(
+        $transitionNuspecContent, '<version>[^<]+</version>', "<version>$oldChocolateyVersion</version>", 1
+    )
+    [IO.File]::WriteAllText((Join-Path $transitionPackage 'vitte.nuspec'), $transitionNuspecContent, [Text.UTF8Encoding]::new($false))
+    $revisionTransition = Invoke-VittePowerShellScript -ScriptPath (Join-Path $transitionScripts 'sync-version.ps1') -Arguments @(
+        '-Version', '1.0_12.2026_3', '-Tag', '1.0_12.2026_3',
+        '-Commit', '36a0470df426c839be6ea84b3c3306a521e30b48'
+    )
+    if ($revisionTransition.ExitCode -ne 0 -or $revisionTransition.Output -notmatch 'Synchronized Vitte') {
+        throw "A strictly increasing custom revision transition was rejected (exit $($revisionTransition.ExitCode)): $($revisionTransition.Output)"
+    }
+    $transitionLock = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $transitionSources 'upstream.lock')) {
+        if ($line -match '^([^=]+)=(.*)$') { $transitionLock[$Matches[1]] = $Matches[2] }
+    }
+    if ($transitionLock['chocolatey_version'] -cne '4.0.12.20260004' -or
+        $transitionLock['upstream_prerelease'] -cne 'false' -or
+        $transitionLock['native_windows_validated'] -cne 'false') {
+        throw 'The custom revision transition did not preserve package ordering and fail-closed validation state.'
     }
     $sameStableVersion = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
         '-Version', $lockValues['upstream_version'], '-Tag', 'Stable_Retag',

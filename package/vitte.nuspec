@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>vitte</id>
-    <version>3.0.12.2027-upstream.release-tag.4578706572696d656e74616c5f56657273696f6e</version>
+    <version>4.0.12.20260004</version>
     <title>Vitte Programming Language</title>
     <authors>VitteFoundation</authors>
     <owners>vitte-lang</owners>

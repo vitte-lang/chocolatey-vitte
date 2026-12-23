@@ -244,12 +244,13 @@ try {
     }
     $installerStarted = $true
     Install-ChocolateyInstallPackage -PackageName 'vitte' -FileType 'exe' -File $installerPath `
-        -SilentArgs '/S /SCOPE=Machine' -ValidExitCodes @(0, 3010)
+        -SilentArgs (Get-VitteChocolateyInstallerArguments -InstallRoot $installRoot) -ValidExitCodes @(0, 3010)
 
     $compiler = Join-Path $installRoot 'bin\vittec.exe'
     if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
         throw 'The Vitte installer returned success but vittec.exe is missing.'
     }
+    Assert-VitteUninstallRegistration -InstallRoot $installRoot -RegistryPath $uninstallPath
     $versionOutput = (& $compiler '-v' 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $versionOutput -cne "vittec $($release.upstream_version)") {
         throw "Installed vittec.exe did not report the expected source version: $versionOutput"

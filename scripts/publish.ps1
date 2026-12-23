@@ -15,10 +15,9 @@ try {
     if (-not $env:GITHUB_TOKEN -or -not $env:GITHUB_REPOSITORY) { throw 'GitHub run provenance cannot be verified without the workflow token and repository context.' }
     if (-not $env:CHOCO_API_KEY) { throw 'CHOCO_API_KEY must be configured in the protected chocolatey-publishing environment.' }
     $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vitte-chocolatey-publisher' }
-    $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$ValidationRunId"
     . (Join-Path $PSScriptRoot 'ValidationEvidence.ps1')
-    Assert-VitteTrustedValidationRun -Run $run -ValidationRunId $ValidationRunId `
-        -Repository $env:GITHUB_REPOSITORY -WorkflowSha $env:GITHUB_SHA
+    $run = Get-VitteTrustedValidationRun -ValidationRunId $ValidationRunId `
+        -Repository $env:GITHUB_REPOSITORY -WorkflowSha $env:GITHUB_SHA -Headers $headers
     $report = Get-Content -LiteralPath $ValidationManifest -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-VitteValidationManifestShape -Report $report
     $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))

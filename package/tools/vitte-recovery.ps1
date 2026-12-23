@@ -1,7 +1,13 @@
 $ErrorActionPreference = 'Stop'
 
 function Get-VitteExpectedInstallRoot {
-    return [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Vitte'))
+    return [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Vitte\Chocolatey'))
+}
+
+function Get-VitteChocolateyInstallerArguments {
+    param([Parameter(Mandatory = $true)][string]$InstallRoot)
+    $installRoot = [IO.Path]::GetFullPath($InstallRoot)
+    return "/S /SCOPE=Machine /D=`"$installRoot`""
 }
 
 function Get-VitteRestoredMachinePath {
@@ -70,6 +76,19 @@ function Remove-VitteOwnedUninstallRegistration {
     Remove-Item -LiteralPath $uninstallPath -Recurse -Force
     if (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue) {
         throw 'The Vitte uninstall registration still exists after cleanup.'
+    }
+}
+
+function Assert-VitteUninstallRegistration {
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [string]$RegistryPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    )
+    $registered = Get-ItemProperty -LiteralPath $RegistryPath -ErrorAction SilentlyContinue
+    $expectedRoot = [IO.Path]::GetFullPath($InstallRoot)
+    if (-not $registered -or $registered.DisplayName -cne 'Vitte' -or
+        [IO.Path]::GetFullPath([string]$registered.InstallLocation) -ine $expectedRoot) {
+        throw 'The Vitte uninstall registration changed during installation or points to a different install directory.'
     }
 }
 

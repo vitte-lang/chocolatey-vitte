@@ -32,9 +32,8 @@ evidence of native Windows compiler support.
 
 The source version is read from the upstream `VERSION` file. Chocolatey/NuGet
 package versions permit at most four numeric components. The current upstream
-release is a prerelease tagged `Experimental_Version`; its source version
-`1.0_12.2026` maps to
-`3.0.12.2027-upstream.4578706572696d656e74616c5f56657273696f6e`.
+release is the stable `1.0_12.2026_3` release; its source version maps to
+`4.0.12.20260004`.
 The numeric major component identifies the source-version format, the final
 numeric component is offset so NuGet cannot collapse a trailing zero, and
 five-part source versions use a year-banded revision encoding (revisions below
@@ -42,10 +41,16 @@ five-part source versions use a year-banded revision encoding (revisions below
 labels and upstream release tags use separate UTF-8 hex namespaces, preserving
 case and preventing label/tag collisions.
 Version-format transitions and stable retags without a source version bump
-fail closed rather than risk a Chocolatey downgrade or collision. Unsupported
-or out-of-range versions fail. The original source version, tag, commit, and
-prerelease flag remain in
+fail closed rather than risk a Chocolatey downgrade or collision. A four-part
+custom version may advance to its five-part revision format only when the
+resulting Chocolatey version is strictly greater. Unsupported or out-of-range
+versions fail. The original source version, tag, commit, and prerelease flag remain in
 [`SOURCES/upstream.lock`](SOURCES/upstream.lock).
+
+Chocolatey installs into `%ProgramFiles%\Vitte\Chocolatey`, separate from the
+manual installer's default directory. It verifies the resulting uninstall
+registration before claiming ownership and refuses to remove a registration
+that points outside the Chocolatey install directory.
 
 Run the consistency check on PowerShell 7:
 

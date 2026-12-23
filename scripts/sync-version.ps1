@@ -119,11 +119,13 @@ function Compare-ChocolateyVersions {
         } else {
             throw "Invalid normalized Chocolatey version: '$candidate'."
         }
+        $prerelease = @()
+        if ($prereleaseText) { $prerelease = @($prereleaseText.Split('.')) }
         $parsed += [pscustomobject]@{
             Numeric = @($numericText.Split('.') | ForEach-Object {
                 [System.Numerics.BigInteger]::Parse($_, [Globalization.CultureInfo]::InvariantCulture)
             })
-            Prerelease = if ($prereleaseText) { @($prereleaseText.Split('.')) } else { @() }
+            Prerelease = $prerelease
         }
     }
 
@@ -288,8 +290,11 @@ try {
     if ($Version.Trim() -cne $lock['upstream_version'] -and (-not $Tag -or -not $Commit)) {
         throw 'Changing the upstream version requires its matching release tag and commit SHA.'
     }
-    if ((Get-SourceVersionFamily -SourceVersion $Version) -ne
-        (Get-SourceVersionFamily -SourceVersion $lock['upstream_version'])) {
+    $sourceVersionFamily = Get-SourceVersionFamily -SourceVersion $Version
+    $lockedVersionFamily = Get-SourceVersionFamily -SourceVersion $lock['upstream_version']
+    $advancingCustomRevision = $lockedVersionFamily -eq 'custom-four' -and
+        $sourceVersionFamily -eq 'custom-five'
+    if ($sourceVersionFamily -ne $lockedVersionFamily -and -not $advancingCustomRevision) {
         throw 'An upstream version-format transition requires a reviewed package-version migration; refusing a possible Chocolatey downgrade.'
     }
     if ($Tag -and $Tag -notmatch '^[A-Za-z0-9._-]+$') { throw 'Upstream release tag contains unsupported characters.' }

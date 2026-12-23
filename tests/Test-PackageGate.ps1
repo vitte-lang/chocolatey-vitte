@@ -69,14 +69,28 @@ try {
         $malformedReportRejected = $_.Exception.Message -match 'checks object'
     }
     if (-not $malformedReportRejected) { throw 'A malformed mocked publication report passed manifest validation.' }
-    Assert-VitteTrustedValidationRun -Run $validRun -ValidationRunId '123456' `
-        -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40)
+    $mockRunRequest = {
+        param($Uri, $RequestHeaders)
+        if ($Uri -cne 'https://api.github.com/repos/vitte-lang/chocolatey-vitte/actions/runs/123456' -or
+            $RequestHeaders.Authorization -cne 'Bearer test-token') {
+            throw 'The publication gate requested an unexpected GitHub validation run.'
+        }
+        return $validRun
+    }
+    $trustedRun = Get-VitteTrustedValidationRun -ValidationRunId '123456' `
+        -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40) `
+        -Headers @{ Authorization = 'Bearer test-token' } -Request $mockRunRequest
+    if ($trustedRun.id -ne 123456) { throw 'The trusted publication gate returned the wrong mocked validation run.' }
     $invalidRun = $validRun | Select-Object *
     $invalidRun.conclusion = 'failure'
     $runRejected = $false
     try {
-        Assert-VitteTrustedValidationRun -Run $invalidRun -ValidationRunId '123456' `
-            -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40)
+        Get-VitteTrustedValidationRun -ValidationRunId '123456' `
+            -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40) `
+            -Headers @{ Authorization = 'Bearer test-token' } -Request {
+                param($Uri, $RequestHeaders)
+                return $invalidRun
+            } | Out-Null
     } catch {
         $runRejected = $_.Exception.Message -match 'successful native-validation workflow run'
     }
@@ -85,8 +99,12 @@ try {
     $forkRun.head_repository = [pscustomobject]@{ full_name = 'untrusted/fork' }
     $forkRunRejected = $false
     try {
-        Assert-VitteTrustedValidationRun -Run $forkRun -ValidationRunId '123456' `
-            -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40)
+        Get-VitteTrustedValidationRun -ValidationRunId '123456' `
+            -Repository 'vitte-lang/chocolatey-vitte' -WorkflowSha ('a' * 40) `
+            -Headers @{ Authorization = 'Bearer test-token' } -Request {
+                param($Uri, $RequestHeaders)
+                return $forkRun
+            } | Out-Null
     } catch {
         $forkRunRejected = $_.Exception.Message -match 'successful native-validation workflow run'
     }

@@ -24,8 +24,12 @@ function Invoke-VittePowerShellScript {
         [Parameter(Mandatory = $true)][string]$ScriptPath,
         [string[]]$Arguments = @()
     )
-    $executableName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
-    $powerShell = Join-Path $PSHOME $executableName
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $executableName = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+        $powerShell = (Get-Command $executableName -ErrorAction Stop).Source
+    } else {
+        $powerShell = Join-Path $PSHOME 'powershell.exe'
+    }
     $argumentList = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + $Arguments
     $quoted = @($argumentList | ForEach-Object { ConvertTo-VitteProcessArgument -Value ([string]$_) })
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo

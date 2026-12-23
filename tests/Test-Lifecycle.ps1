@@ -20,6 +20,13 @@ function Assert-Lifecycle {
 
 try {
     New-Item -ItemType Directory -Path $temporary -Force | Out-Null
+    $expectedInstallRoot = [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Vitte\Chocolatey'))
+    Assert-Lifecycle ([IO.Path]::GetFullPath((Get-VitteExpectedInstallRoot)) -ceq $expectedInstallRoot) `
+        'The Chocolatey package must use its isolated machine install directory.'
+    Assert-Lifecycle ((Get-VitteChocolateyInstallerArguments -InstallRoot $expectedInstallRoot) -ceq
+        "/S /SCOPE=Machine /D=`"$expectedInstallRoot`"") `
+        'The silent installer arguments must target the isolated Chocolatey directory.'
+
     $installRoot = Join-Path $temporary 'Vitte'
     $backupRoot = Join-Path ([IO.Path]::GetTempPath()) ('vitte-choco-upgrade-' + [Guid]::NewGuid().ToString('N'))
     $backupInstallRoot = Join-Path $backupRoot 'Vitte'
@@ -39,6 +46,16 @@ try {
     Set-ItemProperty -LiteralPath $uninstallPath -Name DisplayName -Value 'Vitte'
     Set-ItemProperty -LiteralPath $uninstallPath -Name InstallLocation -Value $installRoot
     Set-ItemProperty -LiteralPath $uninstallPath -Name UninstallString -Value (Join-Path $installRoot 'uninstall.exe')
+    Assert-VitteUninstallRegistration -InstallRoot $installRoot -RegistryPath $uninstallPath
+    $registrationRejected = $false
+    Set-ItemProperty -LiteralPath $uninstallPath -Name InstallLocation -Value (Join-Path $temporary 'manual-install')
+    try {
+        Assert-VitteUninstallRegistration -InstallRoot $installRoot -RegistryPath $uninstallPath
+    } catch {
+        $registrationRejected = $_.Exception.Message -match 'different install directory'
+    }
+    Assert-Lifecycle $registrationRejected 'A concurrently changed uninstall registration must not be claimed.'
+    Set-ItemProperty -LiteralPath $uninstallPath -Name InstallLocation -Value $installRoot
 
     $markerBackup = Join-Path $backupRoot 'marker.reg'
     $uninstallBackup = Join-Path $backupRoot 'uninstall.reg'
