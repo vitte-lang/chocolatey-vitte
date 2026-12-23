@@ -12,6 +12,7 @@ try {
     New-Item -ItemType Directory -Path $tools -Force | Out-Null
     $isolatedInstallScript = Join-Path $tools 'chocolateyinstall.ps1'
     Copy-Item -LiteralPath $installScript -Destination $isolatedInstallScript
+    Copy-Item -LiteralPath (Join-Path $root 'package\tools\vitte-recovery.ps1') -Destination $tools
     $installResult = Invoke-VittePowerShellScript -ScriptPath $isolatedInstallScript
     if ($installResult.ExitCode -eq 0 -or $installResult.Output -notmatch 'no verified release metadata') {
         throw "The install script did not fail closed without release metadata (exit $($installResult.ExitCode)): $($installResult.Output)"
