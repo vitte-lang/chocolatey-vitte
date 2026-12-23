@@ -1,0 +1,38 @@
+name: Sync upstream Vitte version
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '21 6 * * *'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read latest upstream release and update candidate metadata
+        shell: pwsh
+        run: ./scripts/sync-version.ps1 -SyncUpstream
+      - name: Open a version synchronization pull request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add SOURCES/upstream.lock package/vitte.nuspec
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output 'Upstream version metadata is already current.'
+            exit 0
+          }
+          $branch = "automation/upstream-version-$env:RUN_ID"
+          git checkout -b $branch
+          git commit -m 'chore: sync upstream Vitte version'
+          git push --set-upstream origin $branch
+          gh pr create --repo vitte-lang/chocolatey-vitte --base main --head $branch --title 'Sync upstream Vitte version' --body 'Refresh the pinned upstream tag, commit, and NuGet-compatible package version. Native Windows validation remains required before package publication.'

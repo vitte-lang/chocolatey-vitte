@@ -1,0 +1,31 @@
+name: Publish validated Chocolatey package
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_path:
+        description: Path to the tested .nupkg artifact
+        required: true
+        type: string
+      validation_manifest:
+        description: Path to the native Windows validation report
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-2022
+    environment:
+      name: chocolatey-publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Publish only with validated Windows evidence and protected API key
+        shell: pwsh
+        env:
+          CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+          PACKAGE_PATH: ${{ inputs.package_path }}
+          VALIDATION_MANIFEST: ${{ inputs.validation_manifest }}
+        run: ./scripts/publish.ps1 -PackagePath $env:PACKAGE_PATH -ValidationManifest $env:VALIDATION_MANIFEST

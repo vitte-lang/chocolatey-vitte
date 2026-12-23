@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>vitte</id>
+    <version>1.12.2026.3</version>
+    <title>Vitte Programming Language</title>
+    <authors>VitteFoundation</authors>
+    <owners>vitte-lang</owners>
+    <projectUrl>https://vitte-lang.org/</projectUrl>
+    <packageSourceUrl>https://github.com/vitte-lang/chocolatey-vitte</packageSourceUrl>
+    <docsUrl>https://github.com/vitte-lang/vitte/blob/main/installer/windows/README.md</docsUrl>
+    <bugTrackerUrl>https://github.com/vitte-lang/vitte/issues</bugTrackerUrl>
+    <licenseUrl>https://github.com/vitte-lang/vitte/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>true</requireLicenseAcceptance>
+    <description>Vitte is a statically typed programming language and native compiler. This Chocolatey source is a gated candidate: no Windows compiler payload has passed end-to-end PE/COFF, installation, and execution validation, so this package must not be published yet.</description>
+    <releaseNotes>Candidate metadata only. The upstream Windows native compiler and installer have not been validated; no installable Chocolatey package is available.</releaseNotes>
+    <tags>vitte vitte-lang chocolatey windows powershell nuget compiler programming-language</tags>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>
