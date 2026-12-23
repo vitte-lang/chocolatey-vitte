@@ -10,10 +10,11 @@
 - PR branch: `feat/initial-chocolatey-package-review`
 - Sourcery reported 21 findings. This revision addresses the identified
   publishing, synchronization, versioning, install rollback, uninstall,
-  idempotency, and regression-test issues. The updated revision still needs
-  Windows CI and a fresh review.
-- GitHub requires one approval from someone other than the PR author
-  `vitte-lang`; the author cannot approve their own PR.
+  idempotency, and regression-test issues. All 21 inline review threads are
+  resolved, and Sourcery approved commit `21f7a4e`.
+- GitHub branch protection requires one approving review and an approval of
+  the latest pushed commit. This approval does not constitute native Windows
+  compiler or installer validation.
 
 ## Upstream release and version
 
@@ -42,12 +43,14 @@
 
 ## PR and CI checks
 
-The existing green checks on the previous PR head validated PowerShell
-metadata and fail-closed behavior only. They did not build or install Vitte.
-The fixes in this report require the PR's Windows Server 2022 and 2025
-PowerShell 5.1/7 workflows to pass before they can be considered validated.
-Local checks run on macOS: `actionlint`, nuspec XML parsing, and
-`git diff --check`; PowerShell is unavailable locally.
+On commit `21f7a4e`, the Windows Server 2022 and 2025 gate tests passed under
+both Windows PowerShell 5.1 and PowerShell 7. The metadata gate also passed
+its synchronization and fail-closed checks on Windows Server 2022.
+[Gate test run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51419755512)
+· [Metadata run](https://github.com/vitte-lang/chocolatey-vitte/actions/runs/51419755727).
+These tests validate metadata and refusal gates only; they did not build or
+install Vitte. Local checks on macOS passed: `actionlint`, nuspec XML parsing,
+and `git diff --check`. PowerShell is unavailable locally.
 
 ## Review findings addressed in this revision
 
@@ -86,8 +89,9 @@ In **Settings → Environments**:
 
 Neither secret value is present in the repository or was created by this
 work. The publishing environment cannot deploy from a branch other than
-`main`, and the protected `main` branch still requires an independent PR
-approval.
+`main`. The current PR has an approving review on its latest pushed commit;
+do not treat that review or the metadata-only tests as evidence that the
+Windows package works.
 
 ## Remaining blockers
 
@@ -98,8 +102,8 @@ approval.
 3. Implement the trusted native-validation workflow that produces the
    run-bound package and report artifact. The publish workflow is intentionally
    unable to publish until that workflow exists.
-4. Run and pass the revised Windows CI, address any new Sourcery findings, and
-   obtain an independent approval for PR #1.
+4. Keep approval current for the latest pushed commit; do not merge until the
+   native compiler and package lifecycle evidence exists.
 5. Only then configure the Chocolatey key, publish, and verify
    `choco install vitte -y` from a clean Windows machine.
 
