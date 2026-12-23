@@ -187,8 +187,8 @@ try {
             (Test-Path -LiteralPath $preflightOutput)) {
             throw "A valid preflight unexpectedly built or rejected a package (exit $($validPreflight.ExitCode)): $($validPreflight.Output)"
         }
-        $wrongTagManifest = $validManifest.Clone()
-        $wrongTagManifest['installer_url'] = "https://github.com/vitte-lang/vitte/releases/download/unrelated-tag/Vitte-$($lockValues['upstream_version'])-Setup-x64.exe"
+        $wrongTagManifest = ConvertFrom-Json -InputObject ($validManifest | ConvertTo-Json -Depth 5)
+        $wrongTagManifest.installer_url = "https://github.com/vitte-lang/vitte/releases/download/unrelated-tag/Vitte-$($lockValues['upstream_version'])-Setup-x64.exe"
         $wrongTagManifestPath = Join-Path $temporary 'wrong-tag-validation.json'
         [IO.File]::WriteAllText($wrongTagManifestPath, ($wrongTagManifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
         $wrongTagResult = Invoke-VittePowerShellScript -ScriptPath (Join-Path $root 'scripts\build.ps1') -Arguments @(
