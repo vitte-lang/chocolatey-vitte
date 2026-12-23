@@ -3,29 +3,59 @@ name: Publish validated Chocolatey package
 on:
   workflow_dispatch:
     inputs:
-      package_path:
-        description: Path to the tested .nupkg artifact
-        required: true
-        type: string
-      validation_manifest:
-        description: Path to the native Windows validation report
+      validation_run_id:
+        description: Successful run ID of the trusted native Windows validation workflow
         required: true
         type: string
 
 permissions:
+  actions: read
   contents: read
+
+concurrency:
+  group: vitte-chocolatey-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-2022
     environment:
       name: chocolatey-publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Publish only with validated Windows evidence and protected API key
+        with:
+          ref: main
+      - name: Verify the trusted validation run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
+        run: |
+          if ($env:VALIDATION_RUN_ID -notmatch '^\d+$') { throw 'Validation run ID must be numeric.' }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'vitte-chocolatey-publisher' }
+          $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:VALIDATION_RUN_ID"
+          if ($run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
+              $run.head_branch -cne 'main' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+            throw 'Publication requires a successful native-validation workflow run from protected main.'
+          }
+      - name: Download the tested package and evidence from that run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vitte-native-windows-release
+          run-id: ${{ inputs.validation_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/vitte-native-windows-release
+      - name: Publish only with run-bound validation evidence
         shell: pwsh
         env:
           CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
-          PACKAGE_PATH: ${{ inputs.package_path }}
-          VALIDATION_MANIFEST: ${{ inputs.validation_manifest }}
-        run: ./scripts/publish.ps1 -PackagePath $env:PACKAGE_PATH -ValidationManifest $env:VALIDATION_MANIFEST
+          GITHUB_TOKEN: ${{ github.token }}
+          VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'vitte-native-windows-release'
+          $packages = @(Get-ChildItem -LiteralPath $artifact -Filter '*.nupkg' -File)
+          $reports = @(Get-ChildItem -LiteralPath $artifact -Filter '*.validation.json' -File)
+          if ($packages.Count -ne 1 -or $reports.Count -ne 1) { throw 'Validation artifact must contain exactly one .nupkg and one *.validation.json report.' }
+          ./scripts/publish.ps1 -PackagePath $packages[0].FullName -ValidationManifest $reports[0].FullName -ValidationRunId $env:VALIDATION_RUN_ID

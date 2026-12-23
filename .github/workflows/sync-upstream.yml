@@ -9,19 +9,35 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: vitte-upstream-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: windows-2022
+    environment:
+      name: upstream-sync
+    env:
+      GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Require a token that triggers downstream PR checks
+        shell: pwsh
+        run: |
+          if (-not $env:GH_TOKEN) { throw 'Configure SYNC_PR_TOKEN with contents:write and pull-requests:write; GITHUB_TOKEN pushes do not trigger the required PR workflows.' }
       - name: Read latest upstream release and update candidate metadata
         shell: pwsh
         run: ./scripts/sync-version.ps1 -SyncUpstream
+      - name: Validate synchronized metadata against the latest release
+        shell: pwsh
+        run: |
+          ./scripts/sync-version.ps1 -CheckLatest
+          ./scripts/test.ps1
       - name: Open a version synchronization pull request
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
+          SYNC_BRANCH: automation/upstream-version-sync
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -31,8 +47,23 @@ jobs:
             Write-Output 'Upstream version metadata is already current.'
             exit 0
           }
-          $branch = "automation/upstream-version-$env:RUN_ID"
-          git checkout -b $branch
+          $branch = $env:SYNC_BRANCH
+          git checkout -B $branch
           git commit -m 'chore: sync upstream Vitte version'
-          git push --set-upstream origin $branch
-          gh pr create --repo vitte-lang/chocolatey-vitte --base main --head $branch --title 'Sync upstream Vitte version' --body 'Refresh the pinned upstream tag, commit, and NuGet-compatible package version. Native Windows validation remains required before package publication.'
+          $remote = git ls-remote --heads origin "refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the existing synchronization branch.' }
+          if ($remote) {
+            $expected = ($remote -split '\s+')[0]
+            git push "--force-with-lease=refs/heads/${branch}:$expected" origin "HEAD:refs/heads/$branch"
+          } else {
+            git push origin "HEAD:refs/heads/$branch"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not safely update the synchronization branch.' }
+          $existingPr = gh pr list --repo vitte-lang/chocolatey-vitte --head $branch --state open --json number --jq '.[0].number'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check for an existing upstream synchronization PR.' }
+          if ($existingPr) {
+            gh pr edit $existingPr --repo vitte-lang/chocolatey-vitte --title 'Sync upstream Vitte version' --body 'Refresh the pinned upstream tag, commit, prerelease status, and collision-free NuGet version. A fresh-release check runs on this PR; native Windows validation remains mandatory before publication.'
+          } else {
+            gh pr create --repo vitte-lang/chocolatey-vitte --base main --head $branch --title 'Sync upstream Vitte version' --body 'Refresh the pinned upstream tag, commit, prerelease status, and collision-free NuGet version. A fresh-release check runs on this PR; native Windows validation remains mandatory before publication.'
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create or update the upstream synchronization PR.' }

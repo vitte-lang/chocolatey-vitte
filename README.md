@@ -31,11 +31,17 @@ evidence of native Windows compiler support.
 ## Version mapping
 
 The source version is read from the upstream `VERSION` file. Chocolatey/NuGet
-package versions permit at most four numeric components, so the current
-`1.0_12.2026_3` source version maps to candidate package version
-`1.12.2026.3`. The original source version remains recorded in
-[`SOURCES/upstream.lock`](SOURCES/upstream.lock) and is never replaced by the
-normalized package version.
+package versions permit at most four numeric components. The current upstream
+release is a prerelease tagged `Experimental_Version`; its source version
+`1.0_12.2026` maps to
+`3.0.12.2027-upstream.4578706572696d656e74616c5f56657273696f6e`.
+The numeric major component identifies the source-version format, the final
+numeric component is offset so NuGet cannot collapse a trailing zero, and
+five-part source versions use an injective pairing for their year/revision
+pair. Exact UTF-8 tag bytes preserve prerelease identity. Unsupported or
+out-of-range versions fail rather than collide. The original source version,
+tag, commit, and prerelease flag remain in
+[`SOURCES/upstream.lock`](SOURCES/upstream.lock).
 
 Run the consistency check on PowerShell 7:
 
@@ -49,13 +55,25 @@ Run the consistency check on PowerShell 7:
 Publishing is blocked until a Windows x86_64 release provides a real PE/COFF
 compiler and a validation report tied to the exact upstream commit. The report
 must record successful QBE assembly, object generation, linking, execution,
-runtime, external-call, installer, upgrade, and uninstall tests. The release
-installer must be hosted over HTTPS with its actual SHA-256.
+runtime, external-call, installer, upgrade, and uninstall tests. The resulting
+`.nupkg` must then pass install, compile/run, upgrade, and uninstall tests on a
+clean Windows host. The release installer must be hosted over HTTPS with its
+actual SHA-256.
 
 Only after that evidence exists may a package be built and tested on Windows
-runners, then published using a protected `CHOCO_API_KEY` secret. Windows 10,
-Windows 11, Windows Server, ARM64, and Chocolatey Community installation are
-not currently declared supported or tested.
+runners. The publishing workflow accepts only the package and report artifact
+from a successful `native-validation.yml` run on protected `main`; manually
+provided paths or reports are rejected. That trusted workflow does not exist
+yet, so the publishing workflow currently cannot publish a package. The
+`CHOCO_API_KEY` must be an environment secret in `chocolatey-publishing`,
+restricted to `main`.
+
+The upstream sync workflow also needs an environment secret `SYNC_PR_TOKEN`
+in `upstream-sync`, restricted to `main`, with repository `contents:write`
+and `pull-requests:write` permissions. It uses this token so the generated
+sync PR triggers the normal CI checks. Windows 10, Windows 11, Windows
+Server, ARM64, and Chocolatey Community installation are not currently
+declared supported or tested.
 
 See [`CHOCOLATEY_REPORT.md`](CHOCOLATEY_REPORT.md) for verified state and
 blockers.

@@ -4,7 +4,10 @@ param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$testSupport = Join-Path $root 'tests\TestSupport.ps1'
+. $testSupport
 $versionScript = Join-Path $PSScriptRoot 'sync-version.ps1'
+$temporary = $null
 
 function Assert-Equal {
     param([string]$Expected, [string]$Actual, [string]$Message)
@@ -13,7 +16,28 @@ function Assert-Equal {
 
 try {
     $normalizerOutput = & $versionScript -Version '1.0_12.2026_3' -NormalizeOnly
-    Assert-Equal -Expected '1.12.2026.3' -Actual ([string]$normalizerOutput).Trim() -Message 'Chocolatey normalization failed.'
+    Assert-Equal -Expected '4.0.12.2059439' -Actual ([string]$normalizerOutput).Trim() -Message 'Collision-free Chocolatey normalization failed.'
+    $differentMinor = & $versionScript -Version '1.1_12.2026_3' -NormalizeOnly
+    if ([string]$differentMinor -eq [string]$normalizerOutput) { throw 'Distinct upstream minor versions collided in the Chocolatey version.' }
+    $differentRevision = & $versionScript -Version '1.0_12.2025_4' -NormalizeOnly
+    if ([string]$differentRevision -eq [string]$normalizerOutput) { throw 'Distinct upstream year/revision pairs collided in the Chocolatey version.' }
+    $leadingZeros = & $versionScript -Version '01.00_012.02026_003' -NormalizeOnly
+    Assert-Equal -Expected ([string]$normalizerOutput).Trim() -Actual ([string]$leadingZeros).Trim() -Message 'Numeric source components are canonicalized for NuGet identity.'
+    $prerelease = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental_Version' -Prerelease -NormalizeOnly
+    Assert-Equal -Expected '4.0.12.2059439-upstream.4578706572696d656e74616c5f56657273696f6e' -Actual ([string]$prerelease).Trim() -Message 'Upstream prerelease status is preserved without lossy tag normalization.'
+    $differentTag = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental-Version' -Prerelease -NormalizeOnly
+    if ([string]$differentTag -eq [string]$prerelease) { throw 'Distinct prerelease tags collided after normalization.' }
+    $customFourPart = & $versionScript -Version '1.0_12.2026' -NormalizeOnly
+    $semverFourPart = & $versionScript -Version '1.0.12.2026' -NormalizeOnly
+    if ([string]$customFourPart -eq [string]$semverFourPart) { throw 'Distinct source version formats collided in the Chocolatey version.' }
+    $customZeroYear = & $versionScript -Version '1.0_12.0' -NormalizeOnly
+    $threePartSemVer = & $versionScript -Version '3.0.12' -NormalizeOnly
+    if ([string]$customZeroYear -eq [string]$threePartSemVer) { throw 'A four-part source version normalized to the same NuGet identity as a three-part version.' }
+    $zeroBuildSemVer = & $versionScript -Version '0.0.12.0' -NormalizeOnly
+    $twoPartMajorSemVer = & $versionScript -Version '2.0.12' -NormalizeOnly
+    if ([string]$zeroBuildSemVer -eq [string]$twoPartMajorSemVer) { throw 'A trailing-zero four-part source version collided after NuGet normalization.' }
+    $stableSemVer = & $versionScript -Version '1.2.3' -NormalizeOnly
+    Assert-Equal -Expected '1.2.3' -Actual ([string]$stableSemVer).Trim() -Message 'Stable SemVer remains unchanged.'
 
     & $versionScript -Check
 
@@ -27,10 +51,40 @@ try {
         throw 'Nuspec ID must be vitte.'
     }
 
-    $buildOutput = & (Join-Path $PSScriptRoot 'build.ps1') -ValidationManifest (Join-Path $root 'artifacts\missing-validation.json') -PreflightOnly
-    if (($buildOutput -join "`n") -notmatch 'correctly blocks') {
-        throw 'The build gate did not fail closed when native Windows evidence was absent.'
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('vitte-choco-test-' + [Guid]::NewGuid().ToString('N'))
+    $lockValues = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {
+        if ($line -match '^([^=]+)=(.*)$') { $lockValues[$Matches[1]] = $Matches[2] }
     }
+    $noOpArguments = @(
+        '-Version', $lockValues['upstream_version'], '-Tag', $lockValues['upstream_tag'],
+        '-Commit', $lockValues['upstream_commit']
+    )
+    if ($lockValues['upstream_prerelease'] -eq 'true') { $noOpArguments += '-Prerelease' }
+    $lockBefore = [IO.File]::ReadAllText((Join-Path $root 'SOURCES\upstream.lock'))
+    $nuspecBefore = [IO.File]::ReadAllText((Join-Path $root 'package\vitte.nuspec'))
+    $noOpResult = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments $noOpArguments
+    if ($noOpResult.ExitCode -ne 0 -or $noOpResult.Output -notmatch 'already current') {
+        throw "An unchanged sync did not succeed as a no-op (exit $($noOpResult.ExitCode)): $($noOpResult.Output)"
+    }
+    if ($lockBefore -cne [IO.File]::ReadAllText((Join-Path $root 'SOURCES\upstream.lock')) -or
+        $nuspecBefore -cne [IO.File]::ReadAllText((Join-Path $root 'package\vitte.nuspec'))) {
+        throw 'An unchanged sync modified source metadata.'
+    }
+    $staleSource = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @('-Version', '1.1_12.2026_3')
+    if ($staleSource.ExitCode -eq 0 -or $staleSource.Output -notmatch 'requires its matching release tag and commit') {
+        throw 'A version change without its corresponding tag and commit was not rejected.'
+    }
+
+    $missingManifest = Join-Path $temporary 'missing-validation.json'
+    $output = Join-Path $temporary 'artifacts'
+    $buildResult = Invoke-VittePowerShellScript -ScriptPath (Join-Path $PSScriptRoot 'build.ps1') -Arguments @(
+        '-ValidationManifest', $missingManifest, '-OutputDirectory', $output
+    )
+    if ($buildResult.ExitCode -ne 3 -or $buildResult.Output -notmatch 'No native Windows validation manifest') {
+        throw "The ordinary build path did not reject missing validation evidence (exit $($buildResult.ExitCode)): $($buildResult.Output)"
+    }
+    if (Test-Path -LiteralPath $output) { throw 'A failed build preflight created an output directory.' }
     if (Get-ChildItem -LiteralPath (Join-Path $root 'package') -Filter '*.nupkg' -Recurse -ErrorAction SilentlyContinue) {
         throw 'A .nupkg must not be present in the candidate source tree.'
     }
@@ -39,4 +93,8 @@ try {
 } catch {
     [Console]::Error.WriteLine(('Chocolatey metadata tests failed: ' + $_.Exception.Message))
     exit 1
+} finally {
+    if ($temporary -and (Test-Path -LiteralPath $temporary -PathType Container)) {
+        Remove-Item -LiteralPath $temporary -Recurse -Force
+    }
 }

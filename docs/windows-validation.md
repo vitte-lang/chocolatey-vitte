@@ -20,15 +20,40 @@ Windows compiler-validation job, be bound to the exact upstream commit, and
 have schema version 1. Its `checks` object must include every native compiler
 key required by that script. After creating the `.nupkg`, a separate clean
 Windows package test must install it, compile and run a Vitte program, upgrade
-it, and uninstall it. Only that package-test report may be used by
-`scripts/publish.ps1`; it must also bind the package SHA-256 and exact source
-revision and include every lifecycle check.
+it, and uninstall it. The report must include `package_install`,
+`package_compile_run`, `package_upgrade`, and `package_uninstall` as successful
+checks and bind the package SHA-256, exact source revision, validation run ID,
+and validation workflow commit.
 
 A manually completed report is not validation evidence. The report format
 alone is not a cryptographic attestation; workflows must retain the successful
-test run and installer/package artifacts together.
+test run and installer/package artifacts together. The publisher verifies the
+run against the GitHub Actions API and downloads the package and report from
+that exact run; it does not accept caller-selected paths or uploaded reports.
+Only a completed successful `.github/workflows/native-validation.yml` run
+from `main` is eligible.
 
 The current upstream repository has not produced this evidence. Accordingly,
 the checked-in Chocolatey install script refuses to run without generated
-release metadata, and the published-package workflow cannot succeed without
-the actual artifact, test report, and protected `CHOCO_API_KEY`.
+release metadata. The native validation workflow has not yet been implemented,
+so no run can currently satisfy the publisher. `CHOCO_API_KEY` and
+`SYNC_PR_TOKEN` must be stored as environment secrets restricted to `main`;
+the repository configures the branch policies, but the secret values require
+manual administration.
+
+To configure the secrets, open the repository's **Settings → Environments**:
+
+1. Select `chocolatey-publishing` and add `CHOCO_API_KEY` as an environment
+   secret. Use the key from the Chocolatey account that owns `vitte`.
+2. Select `upstream-sync` and add `SYNC_PR_TOKEN` as an environment secret.
+   Use a fine-grained token limited to this repository with
+   `Contents: Read and write` and `Pull requests: Read and write`; this token
+   is needed because pushes made with `GITHUB_TOKEN` do not start the required
+   PR checks.
+3. Keep both environments restricted to the `main` branch. This repository
+   already has that deployment-branch policy configured, with administrator
+   bypass disabled.
+
+Do not add either value as a repository-wide secret. The Chocolatey key is not
+needed until a trusted native-validation workflow exists and passes all
+compiler and package lifecycle checks.

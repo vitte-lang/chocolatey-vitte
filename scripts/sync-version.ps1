@@ -1,11 +1,13 @@
 [CmdletBinding()]
 param(
     [switch]$Check,
+    [switch]$CheckLatest,
     [switch]$SyncUpstream,
     [switch]$NormalizeOnly,
     [string]$Version,
     [string]$Tag,
-    [string]$Commit
+    [string]$Commit,
+    [switch]$Prerelease
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,14 +18,57 @@ $lockPath = Join-Path $root 'SOURCES\upstream.lock'
 $nuspecPath = Join-Path $root 'package\vitte.nuspec'
 
 function ConvertTo-ChocolateyVersion {
-    param([Parameter(Mandatory = $true)][string]$SourceVersion)
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceVersion,
+        [string]$PrereleaseTag
+    )
 
     $value = $SourceVersion.Trim()
-    if ($value -match '^(\d+)\.\d+_(\d+)\.(\d+)_(\d+)$') {
-        $parts = @($Matches[1], $Matches[2], $Matches[3], $Matches[4])
-    } elseif ($value -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$') {
-        $parts = @($Matches[1], $Matches[2], $Matches[3])
-        if ($Matches[4]) { $parts += $Matches[4] }
+    $label = ''
+    $canonicalParts = @()
+    if ($value -match '^(\d+)\.(\d+)_(\d+)\.(\d+)_(\d+)$') {
+        $major = [System.Numerics.BigInteger]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+        $encodedMajor = [System.Numerics.BigInteger]::Add([System.Numerics.BigInteger]::Multiply($major, [System.Numerics.BigInteger]::Parse('3')), [System.Numerics.BigInteger]::One)
+        if ($encodedMajor -gt [int]::MaxValue) { throw 'The source major version cannot be represented as a NuGet version component.' }
+        $parts = @($encodedMajor.ToString([Globalization.CultureInfo]::InvariantCulture), $Matches[2], $Matches[3])
+        $year = [System.Numerics.BigInteger]::Parse($Matches[4], [Globalization.CultureInfo]::InvariantCulture)
+        $revision = [System.Numerics.BigInteger]::Parse($Matches[5], [Globalization.CultureInfo]::InvariantCulture)
+        $sum = [System.Numerics.BigInteger]::Add($year, $revision)
+        $encoded = [System.Numerics.BigInteger]::Add(
+            [System.Numerics.BigInteger]::Divide(
+                [System.Numerics.BigInteger]::Multiply($sum, [System.Numerics.BigInteger]::Add($sum, [System.Numerics.BigInteger]::One)),
+                [System.Numerics.BigInteger]::Parse('2', [Globalization.CultureInfo]::InvariantCulture)
+            ),
+            $revision
+        )
+        $encoded = [System.Numerics.BigInteger]::Add($encoded, [System.Numerics.BigInteger]::One)
+        if ($encoded -gt [int]::MaxValue) { throw 'The source year/revision pair cannot be represented as a NuGet version component.' }
+        $parts += $encoded.ToString([Globalization.CultureInfo]::InvariantCulture)
+    } elseif ($value -match '^(\d+)\.(\d+)_(\d+)\.(\d+)$') {
+        $major = [System.Numerics.BigInteger]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+        $encodedMajor = [System.Numerics.BigInteger]::Multiply($major, [System.Numerics.BigInteger]::Parse('3'))
+        if ($encodedMajor -gt [int]::MaxValue) { throw 'The source major version cannot be represented as a NuGet version component.' }
+        $encodedYear = [System.Numerics.BigInteger]::Add(
+            [System.Numerics.BigInteger]::Parse($Matches[4], [Globalization.CultureInfo]::InvariantCulture),
+            [System.Numerics.BigInteger]::One
+        )
+        if ($encodedYear -gt [int]::MaxValue) { throw 'The source year cannot be represented as a NuGet version component.' }
+        $parts = @($encodedMajor.ToString([Globalization.CultureInfo]::InvariantCulture), $Matches[2], $Matches[3], $encodedYear.ToString([Globalization.CultureInfo]::InvariantCulture))
+    } elseif ($value -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$') {
+        if ($Matches[4]) {
+            $major = [System.Numerics.BigInteger]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+            $encodedMajor = [System.Numerics.BigInteger]::Add([System.Numerics.BigInteger]::Multiply($major, [System.Numerics.BigInteger]::Parse('3')), [System.Numerics.BigInteger]::Parse('2'))
+            if ($encodedMajor -gt [int]::MaxValue) { throw 'The source major version cannot be represented as a NuGet version component.' }
+            $encodedBuild = [System.Numerics.BigInteger]::Add(
+                [System.Numerics.BigInteger]::Parse($Matches[4], [Globalization.CultureInfo]::InvariantCulture),
+                [System.Numerics.BigInteger]::One
+            )
+            if ($encodedBuild -gt [int]::MaxValue) { throw 'The source build component cannot be represented as a NuGet version component.' }
+            $parts = @($encodedMajor.ToString([Globalization.CultureInfo]::InvariantCulture), $Matches[2], $Matches[3], $encodedBuild.ToString([Globalization.CultureInfo]::InvariantCulture))
+        } else {
+            $parts = @($Matches[1], $Matches[2], $Matches[3])
+        }
+        $label = [string]$Matches[5]
     } else {
         throw "Unsupported upstream version format: '$value'."
     }
@@ -33,8 +78,19 @@ function ConvertTo-ChocolateyVersion {
         if (-not [int]::TryParse($part, [ref]$number) -or $number -lt 0) {
             throw "Version component is outside NuGet's supported numeric range: '$part'."
         }
+        $canonicalParts += $number.ToString([Globalization.CultureInfo]::InvariantCulture)
     }
-    return ($parts -join '.')
+    $parts = $canonicalParts
+    if ($PrereleaseTag) {
+        $tagBytes = [Text.Encoding]::UTF8.GetBytes($PrereleaseTag)
+        $tagLabel = [BitConverter]::ToString($tagBytes).Replace('-', '').ToLowerInvariant()
+        if (-not $tagLabel) { throw 'The upstream prerelease tag cannot be empty.' }
+        if ($label) { $label += '.' }
+        $label += "upstream.$tagLabel"
+    }
+    $normalized = $parts -join '.'
+    if ($label) { $normalized += "-$($label.ToLowerInvariant())" }
+    return $normalized
 }
 
 function Read-VitteLock {
@@ -61,32 +117,55 @@ function Get-LatestUpstreamRelease {
         Version = $sourceVersion
         Tag = $tagName
         Commit = [string]$commitInfo.sha
+        Prerelease = [bool]$release.prerelease
+    }
+}
+
+function Write-AtomicText {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+    $directory = Split-Path -Parent $Path
+    $temporary = Join-Path $directory ('.' + [IO.Path]::GetFileName($Path) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporary, $Content, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($Path)) {
+            [IO.File]::Replace($temporary, $Path, $null)
+        } else {
+            [IO.File]::Move($temporary, $Path)
+        }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
     }
 }
 
 try {
     if ($NormalizeOnly) {
-        if (-not $Version -or $Check -or $SyncUpstream) { throw 'Use -NormalizeOnly with -Version only.' }
-        ConvertTo-ChocolateyVersion -SourceVersion $Version
+        if (-not $Version -or $Check -or $CheckLatest -or $SyncUpstream -or $Commit) { throw 'Use -NormalizeOnly with -Version and an optional -Tag.' }
+        $normalizerTag = if ($Prerelease) { $Tag } else { '' }
+        ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $normalizerTag
         return
     }
-    if ($Check -and ($SyncUpstream -or $Version -or $Tag -or $Commit)) {
+    if (($Check -or $CheckLatest) -and ($SyncUpstream -or $Version -or $Tag -or $Commit -or $Prerelease)) {
         throw '-Check cannot be combined with synchronization arguments.'
     }
-    if (-not $Check -and -not $SyncUpstream -and -not $Version) {
+    if (-not $Check -and -not $CheckLatest -and -not $SyncUpstream -and -not $Version) {
         throw 'Specify -Check, -SyncUpstream, or -Version.'
     }
     if ($SyncUpstream) {
-        if ($Version -or $Tag -or $Commit) { throw '-SyncUpstream cannot be combined with explicit version arguments.' }
+        if ($Version -or $Tag -or $Commit -or $Prerelease) { throw '-SyncUpstream cannot be combined with explicit version arguments.' }
         $release = Get-LatestUpstreamRelease
         $Version = $release.Version
         $Tag = $release.Tag
         $Commit = $release.Commit
+        $Prerelease = $release.Prerelease
     }
 
     $lock = Read-VitteLock
-    if ($Check) {
-        $expected = ConvertTo-ChocolateyVersion -SourceVersion $lock['upstream_version']
+    if ($Check -or $CheckLatest) {
+        $prereleaseTag = if ($lock['upstream_prerelease'] -eq 'true') { $lock['upstream_tag'] } else { '' }
+        $expected = ConvertTo-ChocolateyVersion -SourceVersion $lock['upstream_version'] -PrereleaseTag $prereleaseTag
         if ($expected -ne $lock['chocolatey_version']) {
             throw "Chocolatey version drift: expected $expected, found $($lock['chocolatey_version'])."
         }
@@ -100,29 +179,61 @@ try {
             throw 'Nuspec version does not match the normalized upstream version.'
         }
         if ($lock['upstream_commit'] -notmatch '^[0-9a-f]{40}$') { throw 'Upstream commit must be a full lowercase Git SHA.' }
+        if ($lock['upstream_prerelease'] -notin @('true', 'false')) { throw 'Upstream prerelease metadata must be true or false.' }
+        if ($CheckLatest) {
+            $latest = Get-LatestUpstreamRelease
+            if ($latest.Version -cne $lock['upstream_version'] -or $latest.Tag -cne $lock['upstream_tag'] -or
+                $latest.Commit -cne $lock['upstream_commit'] -or $latest.Prerelease -ne ($lock['upstream_prerelease'] -eq 'true')) {
+                throw "The upstream lock is stale; latest release is $($latest.Tag) at $($latest.Commit)."
+            }
+        }
         Write-Output "Version metadata is synchronized: $($lock['upstream_version']) => $($lock['chocolatey_version'])."
         return
     }
 
     if (-not $Version) { throw 'A source version is required.' }
-    $packageVersion = ConvertTo-ChocolateyVersion -SourceVersion $Version
+    if (($Tag -and -not $Commit) -or ($Commit -and -not $Tag)) { throw 'An upstream tag and its full commit SHA must be supplied together.' }
+    if ($Version.Trim() -cne $lock['upstream_version'] -and (-not $Tag -or -not $Commit)) {
+        throw 'Changing the upstream version requires its matching release tag and commit SHA.'
+    }
     if ($Tag -and $Tag -notmatch '^[A-Za-z0-9._-]+$') { throw 'Upstream release tag contains unsupported characters.' }
     if ($Commit -and $Commit -notmatch '^[0-9a-fA-F]{40}$') { throw 'Upstream commit must be a full 40-character Git SHA.' }
-    if ($SyncUpstream -and (-not $Tag -or -not $Commit)) { throw 'Upstream release tag and commit are required.' }
+    $effectiveTag = if ($Tag) { $Tag } else { $lock['upstream_tag'] }
+    $effectiveCommit = if ($Commit) { $Commit.ToLowerInvariant() } else { $lock['upstream_commit'] }
+    $effectivePrerelease = if ($Prerelease) { 'true' } else { 'false' }
+    $prereleaseTag = if ($Prerelease) { $effectiveTag } else { '' }
+    $packageVersion = ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $prereleaseTag
 
     $lock['upstream_version'] = $Version.Trim()
     $lock['chocolatey_version'] = $packageVersion
-    if ($Tag) { $lock['upstream_tag'] = $Tag }
-    if ($Commit) { $lock['upstream_commit'] = $Commit.ToLowerInvariant() }
+    $lock['upstream_tag'] = $effectiveTag
+    $lock['upstream_commit'] = $effectiveCommit
+    $lock['upstream_prerelease'] = $effectivePrerelease
     $lock['native_windows_validated'] = 'false'
-    $orderedKeys = @('upstream_repo', 'upstream_version', 'upstream_tag', 'upstream_commit', 'chocolatey_version', 'native_windows_validated')
-    $lockContent = (($orderedKeys | ForEach-Object { "$_=$($lock[$_])" }) -join [Environment]::NewLine) + [Environment]::NewLine
-    [IO.File]::WriteAllText($lockPath, $lockContent, [Text.UTF8Encoding]::new($false))
-
+    $orderedKeys = @('upstream_repo', 'upstream_version', 'upstream_tag', 'upstream_commit', 'upstream_prerelease', 'chocolatey_version', 'native_windows_validated')
+    $lockContent = (($orderedKeys | ForEach-Object { "$_=$($lock[$_])" }) -join "`n") + "`n"
     $nuspecContent = Get-Content -LiteralPath $nuspecPath -Raw
+    if ($nuspecContent -notmatch '<version>[^<]+</version>') { throw 'Could not find a nuspec package version element.' }
     $updatedNuspec = [regex]::Replace($nuspecContent, '<version>[^<]+</version>', "<version>$packageVersion</version>", 1)
-    if ($updatedNuspec -eq $nuspecContent) { throw 'Could not update the nuspec package version.' }
-    [IO.File]::WriteAllText($nuspecPath, $updatedNuspec, [Text.UTF8Encoding]::new($false))
+    $originalLock = [IO.File]::ReadAllText($lockPath)
+    $originalNuspec = [IO.File]::ReadAllText($nuspecPath)
+    if ($originalLock -ceq $lockContent -and $originalNuspec -ceq $updatedNuspec) {
+        Write-Output "Upstream metadata is already current: $($lock['upstream_version']) => $packageVersion."
+        return
+    }
+    try {
+        if ($originalLock -cne $lockContent) { Write-AtomicText -Path $lockPath -Content $lockContent }
+        if ($originalNuspec -cne $updatedNuspec) { Write-AtomicText -Path $nuspecPath -Content $updatedNuspec }
+    } catch {
+        $writeFailure = $_.Exception.Message
+        try {
+            Write-AtomicText -Path $lockPath -Content $originalLock
+            Write-AtomicText -Path $nuspecPath -Content $originalNuspec
+        } catch {
+            throw "Metadata update failed ('$writeFailure') and automatic rollback failed ('$($_.Exception.Message)'). Restore SOURCES/upstream.lock and package/vitte.nuspec from version control."
+        }
+        throw "Metadata update failed; the prior lock and nuspec were restored. $writeFailure"
+    }
     Write-Output "Synchronized Vitte $($lock['upstream_version']) as Chocolatey $packageVersion. Native validation remains false."
 } catch {
     [Console]::Error.WriteLine(('Chocolatey version synchronization failed: ' + $_.Exception.Message))

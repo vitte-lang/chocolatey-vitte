@@ -1,82 +1,106 @@
 # Chocolatey distribution status
 
-**Status: blocked; no Chocolatey package has been built or published.**
+**Status: not publishable; no Chocolatey package has been built or published.**
 
-## GitHub repository and review
+## Repository and pull request
 
 - Public repository: <https://github.com/vitte-lang/chocolatey-vitte>
-- Default branch: `main` (bootstrap baseline only; packaging remains in review).
-- Bootstrap commit: `65f0bb5`.
-- Requested packaging commit: `7f29061`.
-- Draft PR: <https://github.com/vitte-lang/chocolatey-vitte/pull/1>
-- `main` requires a pull request, one approval, resolved conversations, and
-  the Windows 2022 metadata plus Windows 2022/2025 gate checks. Force pushes
-  and deletion are disabled.
-- Current PR checks validate metadata/refusal gates only; they do not compile
-  or install Vitte on Windows.
+- Default branch: `main`; the packaging work is in review on PR #1:
+  <https://github.com/vitte-lang/chocolatey-vitte/pull/1>
+- PR branch: `feat/initial-chocolatey-package-review`
+- Sourcery reported 21 findings. This revision addresses the identified
+  publishing, synchronization, versioning, install rollback, uninstall,
+  idempotency, and regression-test issues. The updated revision still needs
+  Windows CI and a fresh review.
+- GitHub requires one approval from someone other than the PR author
+  `vitte-lang`; the author cannot approve their own PR.
 
-## CI results
+## Upstream release and version
 
-On packaging commit `7f29061`:
+- Upstream: <https://github.com/vitte-lang/vitte>
+- Latest published release tag: `Experimental_Version` (prerelease)
+- `VERSION` at that tag: `1.0_12.2026`
+- Tag commit: `3f30f0801eaca3e48a928e0c216569d2d307e610`
+- The current upstream `main` may have a different `VERSION`; packaging is
+  pinned to the release tag and commit, not the moving branch.
+- Collision-resistant NuGet/Chocolatey candidate version:
+  `3.0.12.2027-upstream.4578706572696d656e74616c5f56657273696f6e`
+- The mapping preserves source-format identity, avoids NuGet trailing-zero
+  normalization collisions, and keeps the release tag's prerelease status.
 
-- Metadata/build-gate workflow: **passed** on Windows Server 2022.
-- Gate-test workflow: **passed** on Windows Server 2022 and 2025, including
-  Windows PowerShell 5.1 and PowerShell 7.
-- These checks cover nuspec/version consistency, PowerShell syntax, and
-  refusal when native Windows evidence is absent. They did **not** build a
-  `.nupkg`, run the Vitte compiler, or test install/upgrade/uninstall.
+## Package and Windows status
 
-## Version and source
-
-- Upstream: `https://github.com/vitte-lang/vitte`
-- Current upstream `VERSION`: `1.0_12.2026_3`
-- Candidate NuGet/Chocolatey version: `1.12.2026.3`
-- Upstream source revision: `36a0470df426c839be6ea84b3c3306a521e30b48`
-- Upstream release: `Experimental_Version` (prerelease)
-- Upstream release assets observed: one macOS ARM64 `.pkg`; no Windows installer.
 - Candidate `.nupkg`: none.
-- Installer SHA-256: not applicable; no Windows installer exists.
+- Public Chocolatey package ID `vitte`: not published or installable.
+- Upstream release assets: no native Windows installer.
+- No validated `vitte.exe`, `vittec.exe`, QBE `amd64_win` pipeline, PE/COFF
+  assembler/linker flow, or Windows runtime is available.
+- Windows compiler, package installation, compile/run, upgrade, rollback,
+  uninstall, and Chocolatey public installation have **not** been validated.
+- The package install script fails closed when release metadata is absent.
+- No Windows platform or architecture is declared supported.
 
-## Windows validation
+## PR and CI checks
 
-| Target | Result |
-|---|---|
-| Windows 10 x86_64 | Not tested; native compiler unsupported |
-| Windows 11 x86_64 | Not tested; native compiler unsupported |
-| Windows Server 2019/2022/2025 x86_64 | No compiler or package installation tested |
-| Windows ARM64 | Unsupported/unvalidated; no native Vitte target |
-| Chocolatey install/upgrade/uninstall | Not run; no published package |
+The existing green checks on the previous PR head validated PowerShell
+metadata and fail-closed behavior only. They did not build or install Vitte.
+The fixes in this report require the PR's Windows Server 2022 and 2025
+PowerShell 5.1/7 workflows to pass before they can be considered validated.
+Local checks run on macOS: `actionlint`, nuspec XML parsing, and
+`git diff --check`; PowerShell is unavailable locally.
 
-The upstream installer documentation records POSIX-only compiler/driver
-dependencies, no `vittec.exe`, and no validated PE/COFF toolchain. The local
-environment used for this packaging setup is macOS and has no `pwsh`, `choco`,
-NSIS, Wine, or MinGW cross-compiler. Windows Actions checks, when run, validate
-only metadata and the refusal gates; they do not certify Vitte on Windows.
+## Review findings addressed in this revision
 
-## Dependency and package status
+- Publication now requires a successful, main-branch
+  `.github/workflows/native-validation.yml` run and downloads its package and
+  report artifact by run ID; caller-selected paths alone are not evidence.
+- The publisher checks the run provenance, source/tag/prerelease/version,
+  package SHA-256, native compiler checks, and package install/compile-run/
+  upgrade/uninstall checks. It verifies the public package hash and handles an
+  exact duplicate idempotently; a differing hash fails.
+- Publishing and synchronization secrets are environment-scoped to `main`.
+  The environment branch policies are configured and administrator bypass is
+  disabled. Secret values still require manual setup.
+- Version sync requires paired tag/commit metadata, preserves prerelease
+  status, rejects colliding/out-of-range mappings, updates lock/nuspec with
+  rollback, succeeds on unchanged metadata, and checks for stale releases.
+- Scheduled sync uses a stable branch and updates an existing PR, while a
+  repository-scoped `SYNC_PR_TOKEN` is required so generated PRs trigger CI.
+- Install validation compares versions exactly, ownership markers are written
+  transactionally, upgrade rollback snapshots files and registry entries, and
+  uninstall handles reboot-pending and already-removed states.
+- Regression tests now exercise the real missing-manifest build and install
+  refusal paths, source-version collisions/prereleases, no-op sync, and
+  rejection of caller-supplied publication evidence without trusted run
+  provenance.
 
-- Runtime/compiler dependencies: undetermined until a complete native Windows
-  toolchain is validated. QBE's `amd64_win` backend alone is insufficient.
-- Chocolatey package ID availability: public API query returned HTTP 200 and
-  zero matching entries on 2026-12-23.
-- Community package URL: `https://community.chocolatey.org/packages/vitte`
-  is not verified as an accepted or installable package.
-- Package signatures, publication, moderation, and public installation:
-  not performed.
+## Manual GitHub configuration still required
 
-## Blockers
+In **Settings → Environments**:
 
-1. Port the compiler driver and POSIX-dependent sources to a native Windows
-   host.
-2. Validate QBE `amd64_win`, assembler output, PE/COFF object generation,
-   linker, runtime ABI, imports, and execution on a real Windows x86_64 runner.
-3. Produce and test the installer and Chocolatey lifecycle, including
-   upgrade/uninstall and preservation of user data.
-4. Generate the installer checksum from the actual artifact and publish only
-   after clean-machine Windows tests succeed.
-5. Configure a protected Chocolatey API-key secret and pass Community
-   Repository moderation.
+- Add `CHOCO_API_KEY` to `chocolatey-publishing` only after a trusted native
+  validation workflow exists and passes. Do not configure it as a
+  repository-wide secret.
+- Add `SYNC_PR_TOKEN` to `upstream-sync` with repository-only contents and
+  pull-request write permissions so generated sync PRs receive normal CI.
 
-No Windows installation commands are published as working. No changes were
-made to the upstream website or `VITTE_BOOK.md`, because the native package is
-not available and the compiler checkout contains unrelated local changes.
+Neither secret value is present in the repository or was created by this
+work. The publishing environment cannot deploy from a branch other than
+`main`, and the protected `main` branch still requires an independent PR
+approval.
+
+## Remaining blockers
+
+1. Port and validate the upstream Vitte compiler and runtime natively on
+   Windows without WSL.
+2. Produce a real x86_64 Windows installer, QBE/assembler/linker toolchain, and
+   clean-host end-to-end compiler evidence.
+3. Implement the trusted native-validation workflow that produces the
+   run-bound package and report artifact. The publish workflow is intentionally
+   unable to publish until that workflow exists.
+4. Run and pass the revised Windows CI, address any new Sourcery findings, and
+   obtain an independent approval for PR #1.
+5. Only then configure the Chocolatey key, publish, and verify
+   `choco install vitte -y` from a clean Windows machine.
+
+No Chocolatey install or publication command is advertised as working.

@@ -20,10 +20,15 @@ try {
     }
 
     $report = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or
+        $report.prerelease -isnot [bool]) {
+        throw 'Validation manifest must contain a checks object and an explicit boolean prerelease field.'
+    }
     $lock = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $root 'SOURCES\upstream.lock')) {
         if ($line -match '^([^=]+)=(.*)$') { $lock[$Matches[1]] = $Matches[2] }
     }
+    if ($lock['upstream_prerelease'] -notin @('true', 'false')) { throw 'The upstream prerelease status is missing or invalid.' }
     $expectedChecks = @(
         'compiler_starts',
         'qbe_emits_amd64_win_assembly',
@@ -38,7 +43,9 @@ try {
         $report.native_windows -ne $true -or $report.architecture -ne 'x86_64' -or
         $report.version -ne $lock['upstream_version'] -or
         $report.package_version -ne $lock['chocolatey_version'] -or
-        $report.source_revision -ne $lock['upstream_commit']) {
+        $report.source_revision -ne $lock['upstream_commit'] -or
+        $report.tag -cne $lock['upstream_tag'] -or
+        ([string][bool]$report.prerelease).ToLowerInvariant() -cne $lock['upstream_prerelease']) {
         throw 'Validation evidence does not match the locked Vitte release, architecture, and source revision.'
     }
     foreach ($check in $expectedChecks) {
@@ -70,6 +77,8 @@ try {
         $releaseMetadata = [ordered]@{
             schema_version = 1
             upstream_version = [string]$report.version
+            upstream_tag = [string]$report.tag
+            upstream_prerelease = [bool]$report.prerelease
             chocolatey_version = [string]$report.package_version
             installer_url = [string]$report.installer_url
             installer_sha256 = $actualHash

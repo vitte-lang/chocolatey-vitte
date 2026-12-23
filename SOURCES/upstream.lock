@@ -1,6 +1,7 @@
 upstream_repo=https://github.com/vitte-lang/vitte.git
-upstream_version=1.0_12.2026_3
+upstream_version=1.0_12.2026
 upstream_tag=Experimental_Version
-upstream_commit=36a0470df426c839be6ea84b3c3306a521e30b48
-chocolatey_version=1.12.2026.3
+upstream_commit=3f30f0801eaca3e48a928e0c216569d2d307e610
+upstream_prerelease=true
+chocolatey_version=3.0.12.2027-upstream.4578706572696d656e74616c5f56657273696f6e
 native_windows_validated=false
