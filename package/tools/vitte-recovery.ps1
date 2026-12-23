@@ -5,8 +5,11 @@ function Get-VitteExpectedInstallRoot {
 }
 
 function Remove-VitteOwnedUninstallRegistration {
-    param([Parameter(Mandatory = $true)][string]$InstallRoot)
-    $uninstallPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [string]$RegistryPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    )
+    $uninstallPath = $RegistryPath
     $registered = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
     if (-not $registered) { return }
     $expectedRoot = [IO.Path]::GetFullPath($InstallRoot)
@@ -20,11 +23,20 @@ function Remove-VitteOwnedUninstallRegistration {
         throw 'The Vitte uninstall registration does not match the Chocolatey-owned install directory.'
     }
     Remove-Item -LiteralPath $uninstallPath -Recurse -Force
+    if (Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue) {
+        throw 'The Vitte uninstall registration still exists after cleanup.'
+    }
 }
 
 function Complete-VitteFreshRollback {
-    param([Parameter(Mandatory = $true)]$Marker)
-    $installRoot = Get-VitteExpectedInstallRoot
+    param(
+        [Parameter(Mandatory = $true)]$Marker,
+        [string]$InstallRoot,
+        [string]$MarkerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte',
+        [string]$UninstallPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    )
+    if (-not $InstallRoot) { $InstallRoot = Get-VitteExpectedInstallRoot }
+    $installRoot = [IO.Path]::GetFullPath($InstallRoot)
     if ([IO.Path]::GetFullPath([string]$Marker.InstallLocation) -cne $installRoot -or
         $Marker.InstallSource -cne 'Chocolatey' -or [int]$Marker.FreshRollbackPending -ne 1) {
         throw 'The pending fresh-install rollback marker is invalid.'
@@ -41,20 +53,40 @@ function Complete-VitteFreshRollback {
         if (Test-Path -LiteralPath $installRoot) { Remove-Item -LiteralPath $installRoot -Recurse -Force }
         if (Test-Path -LiteralPath $installRoot) { throw 'Fresh-install rollback left files behind.' }
     }
-    Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot
-    Remove-Item -LiteralPath 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte' -Recurse -Force
+    Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot -RegistryPath $UninstallPath
+    Remove-Item -LiteralPath $MarkerPath -Recurse -Force
+}
+
+function Complete-VitteChocolateyUninstall {
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallRoot,
+        [Parameter(Mandatory = $true)][string]$MarkerPath,
+        [string]$UninstallPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    )
+    Remove-VitteOwnedUninstallRegistration -InstallRoot $InstallRoot -RegistryPath $UninstallPath
+    if (Get-ItemProperty -LiteralPath $UninstallPath -ErrorAction SilentlyContinue) {
+        throw 'The Vitte uninstall registration remains after package cleanup.'
+    }
+    Remove-Item -LiteralPath $MarkerPath -Recurse -Force
 }
 
 function Restore-VitteUpgradeTransaction {
-    param([Parameter(Mandatory = $true)]$Marker)
+    param(
+        [Parameter(Mandatory = $true)]$Marker,
+        [string]$InstallRoot,
+        [string]$MarkerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte',
+        [string]$UninstallPath = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitte'
+    )
     if ($Marker.TransactionState -cne 'upgrade-pending') { return $false }
-    $installRoot = Get-VitteExpectedInstallRoot
+    if (-not $InstallRoot) { $InstallRoot = Get-VitteExpectedInstallRoot }
+    $installRoot = [IO.Path]::GetFullPath($InstallRoot)
     $backupRoot = [IO.Path]::GetFullPath([string]$Marker.RollbackLocation)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-    $requiredPrefix = Join-Path $tempRoot 'vitte-choco-upgrade-'
+    $backupName = [IO.Path]::GetFileName($backupRoot)
     if ([IO.Path]::GetFullPath([string]$Marker.InstallLocation) -cne $installRoot -or
         $Marker.InstallSource -cne 'Chocolatey' -or
-        -not $backupRoot.StartsWith($requiredPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        [IO.Path]::GetDirectoryName($backupRoot) -cne $tempRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) -or
+        $backupName -notmatch '^vitte-choco-upgrade-[0-9a-f]{32}$') {
         throw 'The pending upgrade transaction points outside the verified Vitte rollback location.'
     }
     $backupInstallRoot = Join-Path $backupRoot 'Vitte'
@@ -65,20 +97,33 @@ function Restore-VitteUpgradeTransaction {
         -not (Test-Path -LiteralPath $markerRegistry -PathType Leaf)) {
         throw "The saved Vitte upgrade rollback snapshot is incomplete: $backupRoot"
     }
-    $uninstaller = Join-Path $installRoot 'uninstall.exe'
-    if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
-        $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
-        if ($process.ExitCode -eq 3010) { throw 'Upgrade recovery requires a reboot; retry after reboot.' }
-        if ($process.ExitCode -ne 0) { throw "The interrupted upgrade uninstaller returned $($process.ExitCode)." }
+    $restoreRoot = Join-Path (Split-Path -Parent $installRoot) ('.Vitte.Restore.' + $backupName)
+    $previousRoot = $restoreRoot + '.previous'
+    if (Test-Path -LiteralPath $restoreRoot) { Remove-Item -LiteralPath $restoreRoot -Recurse -Force }
+    New-Item -ItemType Directory -Path $restoreRoot -Force | Out-Null
+    Get-ChildItem -LiteralPath $backupInstallRoot -Force | Copy-Item -Destination $restoreRoot -Recurse -Force
+    if (Test-Path -LiteralPath $installRoot) {
+        if (Test-Path -LiteralPath $previousRoot) { Remove-Item -LiteralPath $previousRoot -Recurse -Force }
+        Move-Item -LiteralPath $installRoot -Destination $previousRoot
     }
-    if (Test-Path -LiteralPath $installRoot) { Remove-Item -LiteralPath $installRoot -Recurse -Force }
-    New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-    Get-ChildItem -LiteralPath $backupInstallRoot -Force | Copy-Item -Destination $installRoot -Recurse -Force
+    if (-not (Test-Path -LiteralPath $installRoot)) {
+        Move-Item -LiteralPath $restoreRoot -Destination $installRoot
+    }
     $reg = Get-Command 'reg.exe' -ErrorAction Stop
+    Remove-Item -LiteralPath $UninstallPath -Recurse -Force -ErrorAction SilentlyContinue
     & $reg.Source 'import' $uninstallRegistry | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not restore the previous Vitte uninstall registration; backup retained at $backupRoot." }
     & $reg.Source 'import' $markerRegistry | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not restore the previous Chocolatey ownership marker; backup retained at $backupRoot." }
+    Remove-ItemProperty -LiteralPath $MarkerPath -Name 'TransactionState', 'RollbackLocation', 'TargetPackageVersion' -ErrorAction SilentlyContinue
+    $restoredMarker = Get-ItemProperty -LiteralPath $MarkerPath -ErrorAction Stop
+    if (($restoredMarker.PSObject.Properties['TransactionState'] -and $restoredMarker.TransactionState -eq 'upgrade-pending') -or
+        $restoredMarker.PSObject.Properties['RollbackLocation'] -or
+        $restoredMarker.PSObject.Properties['TargetPackageVersion']) {
+        throw "The restored Chocolatey ownership marker still contains pending transaction fields; backup retained at $backupRoot."
+    }
+    if (Test-Path -LiteralPath $restoreRoot) { Remove-Item -LiteralPath $restoreRoot -Recurse -Force }
+    if (Test-Path -LiteralPath $previousRoot) { Remove-Item -LiteralPath $previousRoot -Recurse -Force }
     Remove-Item -LiteralPath $backupRoot -Recurse -Force
     return $true
 }

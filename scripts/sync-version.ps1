@@ -4,7 +4,9 @@ param(
     [switch]$CheckLatest,
     [switch]$SyncUpstream,
     [switch]$NormalizeOnly,
+    [switch]$CompareOnly,
     [string]$Version,
+    [string]$OtherVersion,
     [string]$Tag,
     [string]$Commit,
     [switch]$Prerelease
@@ -67,9 +69,17 @@ function ConvertTo-ChocolateyVersion {
         }
         $sourcePrerelease = [string]$Matches[5]
         if ($sourcePrerelease) {
-            $sourceLabelBytes = [Text.Encoding]::UTF8.GetBytes($sourcePrerelease)
-            $sourceLabel = [BitConverter]::ToString($sourceLabelBytes).Replace('-', '').ToLowerInvariant()
-            $labelParts += "source.$sourceLabel"
+            $labelParts += @('upstream', 'source-version')
+            foreach ($identifier in $sourcePrerelease.Split('.')) {
+                if ($identifier -match '^\d+$') {
+                    if ($identifier.Length -gt 1 -and $identifier.StartsWith('0')) {
+                        throw 'Numeric SemVer prerelease identifiers cannot contain leading zeroes.'
+                    }
+                    $labelParts += $identifier
+                } else {
+                    $labelParts += $identifier.ToLowerInvariant()
+                }
+            }
         }
     } else {
         throw "Unsupported upstream version format: '$value'."
@@ -87,11 +97,72 @@ function ConvertTo-ChocolateyVersion {
         $tagBytes = [Text.Encoding]::UTF8.GetBytes($PrereleaseTag)
         $tagLabel = [BitConverter]::ToString($tagBytes).Replace('-', '').ToLowerInvariant()
         if (-not $tagLabel) { throw 'The upstream prerelease tag cannot be empty.' }
-        $labelParts += "upstream.$tagLabel"
+        if ($labelParts.Count -eq 0) { $labelParts += @('upstream', 'release-tag') }
+        else { $labelParts += 'release-tag' }
+        $labelParts += $tagLabel
     }
     $normalized = $parts -join '.'
     if ($labelParts.Count -gt 0) { $normalized += "-$($labelParts -join '.')" }
     return $normalized
+}
+
+function Compare-ChocolateyVersions {
+    param(
+        [Parameter(Mandatory = $true)][string]$Left,
+        [Parameter(Mandatory = $true)][string]$Right
+    )
+    $parsed = @()
+    foreach ($candidate in @($Left, $Right)) {
+        if ($candidate -match '^(\d+(?:\.\d+){0,3})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$') {
+            $numericText = $Matches[1]
+            $prereleaseText = $Matches[2]
+        } else {
+            throw "Invalid normalized Chocolatey version: '$candidate'."
+        }
+        $parsed += [pscustomobject]@{
+            Numeric = @($numericText.Split('.') | ForEach-Object {
+                [System.Numerics.BigInteger]::Parse($_, [Globalization.CultureInfo]::InvariantCulture)
+            })
+            Prerelease = if ($prereleaseText) { @($prereleaseText.Split('.')) } else { @() }
+        }
+    }
+
+    $leftParts = $parsed[0].Numeric
+    $rightParts = $parsed[1].Numeric
+    for ($index = 0; $index -lt [Math]::Max($leftParts.Count, $rightParts.Count); $index++) {
+        $leftPart = if ($index -lt $leftParts.Count) { $leftParts[$index] } else { [System.Numerics.BigInteger]::Zero }
+        $rightPart = if ($index -lt $rightParts.Count) { $rightParts[$index] } else { [System.Numerics.BigInteger]::Zero }
+        if ($leftPart -lt $rightPart) { return -1 }
+        if ($leftPart -gt $rightPart) { return 1 }
+    }
+
+    $leftPrerelease = $parsed[0].Prerelease
+    $rightPrerelease = $parsed[1].Prerelease
+    if ($leftPrerelease.Count -eq 0 -and $rightPrerelease.Count -gt 0) { return 1 }
+    if ($leftPrerelease.Count -gt 0 -and $rightPrerelease.Count -eq 0) { return -1 }
+    for ($index = 0; $index -lt [Math]::Min($leftPrerelease.Count, $rightPrerelease.Count); $index++) {
+        $leftIdentifier = [string]$leftPrerelease[$index]
+        $rightIdentifier = [string]$rightPrerelease[$index]
+        $leftNumeric = $leftIdentifier -match '^\d+$'
+        $rightNumeric = $rightIdentifier -match '^\d+$'
+        if ($leftNumeric -and $rightNumeric) {
+            $leftNumber = [System.Numerics.BigInteger]::Parse($leftIdentifier, [Globalization.CultureInfo]::InvariantCulture)
+            $rightNumber = [System.Numerics.BigInteger]::Parse($rightIdentifier, [Globalization.CultureInfo]::InvariantCulture)
+            if ($leftNumber -lt $rightNumber) { return -1 }
+            if ($leftNumber -gt $rightNumber) { return 1 }
+        } elseif ($leftNumeric) {
+            return -1
+        } elseif ($rightNumeric) {
+            return 1
+        } else {
+            $comparison = [StringComparer]::OrdinalIgnoreCase.Compare($leftIdentifier, $rightIdentifier)
+            if ($comparison -lt 0) { return -1 }
+            if ($comparison -gt 0) { return 1 }
+        }
+    }
+    if ($leftPrerelease.Count -lt $rightPrerelease.Count) { return -1 }
+    if ($leftPrerelease.Count -gt $rightPrerelease.Count) { return 1 }
+    return 0
 }
 
 function Get-SourceVersionFamily {
@@ -155,9 +226,16 @@ function Write-AtomicText {
 
 try {
     if ($NormalizeOnly) {
-        if (-not $Version -or $Check -or $CheckLatest -or $SyncUpstream -or $Commit) { throw 'Use -NormalizeOnly with -Version and an optional -Tag.' }
+        if (-not $Version -or $Check -or $CheckLatest -or $SyncUpstream -or $Commit -or $CompareOnly -or $OtherVersion) { throw 'Use -NormalizeOnly with -Version and an optional -Tag.' }
         $normalizerTag = if ($Prerelease) { $Tag } else { '' }
         ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $normalizerTag
+        return
+    }
+    if ($CompareOnly) {
+        if (-not $Version -or -not $OtherVersion -or $Check -or $CheckLatest -or $SyncUpstream -or $Tag -or $Commit -or $Prerelease) {
+            throw 'Use -CompareOnly with -Version and -OtherVersion.'
+        }
+        Compare-ChocolateyVersions -Left $Version -Right $OtherVersion
         return
     }
     if (($Check -or $CheckLatest) -and ($SyncUpstream -or $Version -or $Tag -or $Commit -or $Prerelease)) {
@@ -229,6 +307,17 @@ try {
         throw 'A stable upstream release must advance VERSION before its tag or commit can change; refusing a Chocolatey version collision.'
     }
     $packageVersion = ConvertTo-ChocolateyVersion -SourceVersion $Version -PrereleaseTag $prereleaseTag
+    $sameReleaseIdentity = $Version.Trim() -ceq $lock['upstream_version'] -and
+        $effectiveTag -ceq $lock['upstream_tag'] -and
+        $effectiveCommit -ceq $lock['upstream_commit'] -and
+        $effectivePrerelease -ceq $lock['upstream_prerelease']
+    if ($packageVersion -cne $lock['chocolatey_version']) {
+        if ((Compare-ChocolateyVersions -Left $packageVersion -Right $lock['chocolatey_version']) -le 0) {
+            throw 'The candidate Chocolatey version would not advance the locked package version; refusing a downgrade or collision.'
+        }
+    } elseif (-not $sameReleaseIdentity) {
+        throw 'The upstream release identity changed without producing a unique Chocolatey package version.'
+    }
 
     $lock['upstream_version'] = $Version.Trim()
     $lock['chocolatey_version'] = $packageVersion

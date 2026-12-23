@@ -1,4 +1,14 @@
 $ErrorActionPreference = 'Stop'
+$lifecycleMutex = [Threading.Mutex]::new($false, 'Global\VitteChocolateyLifecycle')
+$lifecycleMutexAcquired = $false
+try {
+    try {
+        $lifecycleMutexAcquired = $lifecycleMutex.WaitOne([TimeSpan]::FromMinutes(30))
+    } catch [Threading.AbandonedMutexException] {
+        $lifecycleMutexAcquired = $true
+    }
+    if (-not $lifecycleMutexAcquired) { throw 'Another Vitte Chocolatey lifecycle operation is still running.' }
+
 $recoveryPath = Join-Path $PSScriptRoot 'vitte-recovery.ps1'
 . $recoveryPath
 $markerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte'
@@ -30,4 +40,8 @@ if (-not (Test-Path -LiteralPath $expectedRoot -PathType Container)) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $expectedRoot 'uninstall.exe') -PathType Leaf)) {
     throw 'The Chocolatey ownership marker or Vitte uninstaller is invalid; refusing to modify the installation.'
+}
+} finally {
+    if ($lifecycleMutexAcquired) { $lifecycleMutex.ReleaseMutex() }
+    $lifecycleMutex.Dispose()
 }

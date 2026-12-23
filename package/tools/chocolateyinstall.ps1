@@ -1,4 +1,14 @@
 $ErrorActionPreference = 'Stop'
+$lifecycleMutex = [Threading.Mutex]::new($false, 'Global\VitteChocolateyLifecycle')
+$lifecycleMutexAcquired = $false
+try {
+    try {
+        $lifecycleMutexAcquired = $lifecycleMutex.WaitOne([TimeSpan]::FromMinutes(30))
+    } catch [Threading.AbandonedMutexException] {
+        $lifecycleMutexAcquired = $true
+    }
+    if (-not $lifecycleMutexAcquired) { throw 'Another Vitte Chocolatey lifecycle operation is still running.' }
+
 $recoveryPath = Join-Path $PSScriptRoot 'vitte-recovery.ps1'
 . $recoveryPath
 $markerPath = 'HKLM:\Software\VitteFoundation\Chocolatey\Vitte'
@@ -47,6 +57,7 @@ if ($marker -and
     $marker = $null
     $existingUninstall = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
 }
+$wasExistingChocolateyInstall = [bool]$marker
 if ($existingUninstall -and -not $marker) {
     throw 'A Vitte installation exists but is not owned by this Chocolatey package; refusing to overwrite it.'
 }
@@ -119,6 +130,8 @@ function Set-VitteChocolateyMarker {
     }
 }
 
+$freshInstallClaimId = $null
+$ownsFreshClaim = $false
 $upgradeBackupRoot = $null
 $upgradeBackupInstallRoot = $null
 $upgradeUninstallRegistry = $null
@@ -165,6 +178,36 @@ $packageArgs = @{
     ValidExitCodes = @(0, 3010)
 }
 try {
+    if (-not $wasExistingChocolateyInstall) {
+        $currentMarker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
+        $currentUninstall = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
+        if ($currentMarker -or $currentUninstall -or (Test-Path -LiteralPath $installRoot)) {
+            throw 'The Vitte install target changed during package preflight; refusing to claim or overwrite it.'
+        }
+        $freshInstallClaimId = [Guid]::NewGuid().ToString('N')
+        Set-VitteChocolateyMarker -Values @{
+            InstallLocation = $installRoot
+            SourceVersion = [string]$release.upstream_version
+            PackageVersion = [string]$release.chocolatey_version
+            SourceRevision = [string]$release.source_revision
+            InstallSource = 'Chocolatey'
+            FreshRollbackPending = 1
+            FreshInstallPending = 1
+            InstallClaimId = $freshInstallClaimId
+        }
+        $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction Stop
+        $ownsFreshClaim = $true
+        $currentUninstall = Get-ItemProperty -LiteralPath $uninstallPath -ErrorAction SilentlyContinue
+        if ($currentUninstall -or (Test-Path -LiteralPath $installRoot)) {
+            if ($marker.InstallClaimId -ceq $freshInstallClaimId) {
+                Remove-Item -LiteralPath $markerPath -Recurse -Force
+            }
+            $marker = $null
+            $ownsFreshClaim = $false
+            throw 'The Vitte install target changed after the package claim; refusing to overwrite the concurrent installation.'
+        }
+    }
+
     Install-ChocolateyPackage @packageArgs
 
     $compiler = Join-Path $installRoot 'bin\vittec.exe'
@@ -183,6 +226,15 @@ try {
         SourceRevision = [string]$release.source_revision
         InstallSource = 'Chocolatey'
     }
+    if ($ownsFreshClaim) {
+        Remove-ItemProperty -LiteralPath $markerPath -Name 'FreshRollbackPending', 'FreshInstallPending', 'InstallClaimId' -ErrorAction SilentlyContinue
+        $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction Stop
+        if ($marker.FreshRollbackPending -eq 1 -or $marker.FreshInstallPending -eq 1 -or
+            $marker.PSObject.Properties['InstallClaimId']) {
+            throw 'The fresh-install ownership claim could not be finalized.'
+        }
+        $ownsFreshClaim = $false
+    }
     if ($marker -and $upgradeBackupRoot) {
         Remove-ItemProperty -LiteralPath $markerPath -Name 'TransactionState' -ErrorAction Stop
         Remove-ItemProperty -LiteralPath $markerPath -Name 'RollbackLocation', 'TargetPackageVersion' -ErrorAction SilentlyContinue
@@ -191,27 +243,17 @@ try {
     $originalFailure = $_.Exception.Message
     if ($marker -and $upgradeBackupRoot) {
         try {
-            $currentUninstaller = Join-Path $installRoot 'uninstall.exe'
-            if (Test-Path -LiteralPath $currentUninstaller -PathType Leaf) {
-                $rollback = Start-Process -FilePath $currentUninstaller -ArgumentList @('/S', '/SCOPE=Machine') -Wait -PassThru
-                if ($rollback.ExitCode -eq 3010) {
-                    throw "Rollback requires a reboot; the transaction marker preserves the verified backup at $upgradeBackupRoot. Retry the Chocolatey operation after reboot to recover."
-                }
-                if ($rollback.ExitCode -ne 0) { throw "The failed upgrade uninstaller returned $($rollback.ExitCode)." }
+            $transactionMarker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction Stop
+            if (-not (Restore-VitteUpgradeTransaction -Marker $transactionMarker -InstallRoot $installRoot `
+                -MarkerPath $markerPath -UninstallPath $uninstallPath)) {
+                throw 'The pending Vitte upgrade transaction was not restored.'
             }
-            if (Test-Path -LiteralPath $installRoot) { Remove-Item -LiteralPath $installRoot -Recurse -Force }
-            New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-            Get-ChildItem -LiteralPath $upgradeBackupInstallRoot -Force | Copy-Item -Destination $installRoot -Recurse -Force
-            $reg = Get-Command 'reg.exe' -ErrorAction Stop
-            & $reg.Source 'import' $upgradeUninstallRegistry | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not restore the prior Vitte uninstaller registration.' }
-            & $reg.Source 'import' $upgradeMarkerRegistry | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not restore the prior Chocolatey ownership marker.' }
-            Remove-Item -LiteralPath $upgradeBackupRoot -Recurse -Force
+            $marker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction Stop
+            $upgradeBackupRoot = $null
         } catch {
             throw "Upgrade failed: $originalFailure. Automatic rollback failed: $($_.Exception.Message). Preserve the backup at $upgradeBackupRoot for recovery."
         }
-    } elseif (-not $marker) {
+    } elseif ($ownsFreshClaim) {
         try {
             $freshUninstaller = Join-Path $installRoot 'uninstall.exe'
             if (Test-Path -LiteralPath $freshUninstaller -PathType Leaf) {
@@ -224,22 +266,32 @@ try {
                         SourceRevision = [string]$release.source_revision
                         InstallSource = 'Chocolatey'
                         FreshRollbackPending = 1
+                        FreshInstallPending = 1
+                        InstallClaimId = $freshInstallClaimId
                     }
                     throw 'Fresh-install rollback requires a reboot; the recovery marker will resume cleanup on the next Chocolatey operation.'
                 }
+                if ($rollback.ExitCode -ne 0) { throw "Fresh-install uninstaller returned $($rollback.ExitCode)." }
             }
             if (Test-Path -LiteralPath $installRoot) { Remove-Item -LiteralPath $installRoot -Recurse -Force }
             if (Test-Path -LiteralPath $installRoot) { throw 'Fresh-install rollback left files behind.' }
             Remove-VitteOwnedUninstallRegistration -InstallRoot $installRoot
+            $currentMarker = Get-ItemProperty -LiteralPath $markerPath -ErrorAction SilentlyContinue
+            if ($currentMarker -and $currentMarker.InstallClaimId -ceq $freshInstallClaimId) {
+                Remove-Item -LiteralPath $markerPath -Recurse -Force
+            }
+            $marker = $null
+            $ownsFreshClaim = $false
         } catch {
             throw "Installation failed: $originalFailure. Fresh-install cleanup failed: $($_.Exception.Message)"
         }
-    }
-    if (-not $marker -and (Test-Path -LiteralPath $markerPath)) {
-        Remove-Item -LiteralPath $markerPath -Recurse -Force
     }
     throw $originalFailure
 }
 if ($upgradeBackupRoot -and (Test-Path -LiteralPath $upgradeBackupRoot -PathType Container)) {
     Remove-Item -LiteralPath $upgradeBackupRoot -Recurse -Force
+}
+} finally {
+    if ($lifecycleMutexAcquired) { $lifecycleMutex.ReleaseMutex() }
+    $lifecycleMutex.Dispose()
 }

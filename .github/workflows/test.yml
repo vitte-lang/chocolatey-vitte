@@ -19,10 +19,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Run metadata-only and refusal-gate tests in Windows PowerShell 5.1
+      - name: Run metadata, lifecycle, and refusal-gate tests in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/Test-PackageGate.ps1
-      - name: Run metadata-only and refusal-gate tests in PowerShell 7
+      - name: Run metadata, lifecycle, and refusal-gate tests in PowerShell 7
         shell: pwsh
         run: ./tests/Test-PackageGate.ps1
       - name: Prevent stale upstream synchronization PRs

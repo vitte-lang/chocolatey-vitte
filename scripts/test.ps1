@@ -31,7 +31,7 @@ try {
     $leadingZeros = & $versionScript -Version '01.00_012.02026_003' -NormalizeOnly
     Assert-Equal -Expected ([string]$normalizerOutput).Trim() -Actual ([string]$leadingZeros).Trim() -Message 'Numeric source components are canonicalized for NuGet identity.'
     $prerelease = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental_Version' -Prerelease -NormalizeOnly
-    Assert-Equal -Expected '4.0.12.20260004-upstream.4578706572696d656e74616c5f56657273696f6e' -Actual ([string]$prerelease).Trim() -Message 'Upstream prerelease status is preserved without lossy tag normalization.'
+    Assert-Equal -Expected '4.0.12.20260004-upstream.release-tag.4578706572696d656e74616c5f56657273696f6e' -Actual ([string]$prerelease).Trim() -Message 'Upstream prerelease status is preserved without lossy tag normalization.'
     $differentTag = & $versionScript -Version '1.0_12.2026_3' -Tag 'Experimental-Version' -Prerelease -NormalizeOnly
     if ([string]$differentTag -eq [string]$prerelease) { throw 'Distinct prerelease tags collided after normalization.' }
     $customFourPart = & $versionScript -Version '1.0_12.2026' -NormalizeOnly
@@ -47,7 +47,12 @@ try {
     Assert-Equal -Expected '1.2.3' -Actual ([string]$stableSemVer).Trim() -Message 'Stable SemVer remains unchanged.'
     $lowerCasePrerelease = & $versionScript -Version '1.2.3-alpha' -NormalizeOnly
     $upperCasePrerelease = & $versionScript -Version '1.2.3-Alpha' -NormalizeOnly
-    if ([string]$lowerCasePrerelease -eq [string]$upperCasePrerelease) { throw 'Case-distinct source prerelease identifiers collided.' }
+    Assert-Equal -Expected ([string]$lowerCasePrerelease).Trim() -Actual ([string]$upperCasePrerelease).Trim() -Message 'NuGet prerelease identifiers use case-insensitive identity.'
+    $alphaTwo = & $versionScript -Version '1.2.3-alpha.2' -NormalizeOnly
+    $alphaTen = & $versionScript -Version '1.2.3-alpha.10' -NormalizeOnly
+    Assert-Equal -Expected '1.2.3-upstream.source-version.alpha.2' -Actual ([string]$alphaTwo).Trim() -Message 'SemVer prerelease identifiers retain their structure.'
+    $prereleaseOrdering = & $versionScript -CompareOnly -Version ([string]$alphaTwo).Trim() -OtherVersion ([string]$alphaTen).Trim()
+    Assert-Equal -Expected '-1' -Actual ([string]$prereleaseOrdering).Trim() -Message 'Numeric prerelease identifiers preserve upstream SemVer precedence.'
     $sourceTagLikePrerelease = & $versionScript -Version '1.2.3-upstream.alpha' -NormalizeOnly
     $tagPrerelease = & $versionScript -Version '1.2.3' -Tag 'alpha' -Prerelease -NormalizeOnly
     if ([string]$sourceTagLikePrerelease -eq [string]$tagPrerelease) { throw 'Source prerelease labels collided with encoded upstream tags.' }
@@ -106,6 +111,13 @@ try {
     )
     if ($sameStableVersion.ExitCode -eq 0 -or $sameStableVersion.Output -notmatch 'must advance VERSION') {
         throw 'A stable retag without a source version increment was not rejected.'
+    }
+    $lowerPrerelease = Invoke-VittePowerShellScript -ScriptPath $versionScript -Arguments @(
+        '-Version', $lockValues['upstream_version'], '-Tag', 'A',
+        '-Commit', '0000000000000000000000000000000000000000', '-Prerelease'
+    )
+    if ($lowerPrerelease.ExitCode -eq 0 -or $lowerPrerelease.Output -notmatch 'would not advance the locked package version') {
+        throw 'A same-source-version prerelease retag that sorts below the current package was accepted.'
     }
 
     $missingManifest = Join-Path $temporary 'missing-validation.json'

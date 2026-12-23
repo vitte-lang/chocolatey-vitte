@@ -16,14 +16,9 @@ try {
     if (-not $env:CHOCO_API_KEY) { throw 'CHOCO_API_KEY must be configured in the protected chocolatey-publishing environment.' }
     $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vitte-chocolatey-publisher' }
     $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$ValidationRunId"
-    if ($run.path -notmatch '^\.github/workflows/native-validation\.yml(@.*)?$' -or
-        $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
-        $run.head_branch -cne 'main' -or $run.event -notin @('push', 'workflow_dispatch') -or
-        $run.head_sha -cne $env:GITHUB_SHA -or
-        $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
-        $run.id.ToString() -cne $ValidationRunId) {
-        throw 'Only a fresh artifact from a successful native-validation workflow run on this repository main branch may be published.'
-    }
+    . (Join-Path $PSScriptRoot 'ValidationEvidence.ps1')
+    Assert-VitteTrustedValidationRun -Run $run -ValidationRunId $ValidationRunId `
+        -Repository $env:GITHUB_REPOSITORY -WorkflowSha $env:GITHUB_SHA
     $report = Get-Content -LiteralPath $ValidationManifest -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $report -or -not $report.checks -or -not $report.PSObject.Properties['prerelease'] -or
         $report.prerelease -isnot [bool]) {
@@ -101,10 +96,10 @@ try {
     if (-not $choco) { throw 'Chocolatey CLI is required to publish the package.' }
     & $choco.Source 'push' $PackagePath '--source' 'https://push.chocolatey.org/' '--api-key' $env:CHOCO_API_KEY
     $pushExitCode = $LASTEXITCODE
+    . (Join-Path $PSScriptRoot 'ValidationEvidence.ps1')
     $publishedPackage = Join-Path ([IO.Path]::GetTempPath()) ('vitte-published-' + [Guid]::NewGuid().ToString('N') + '.nupkg')
     try {
-        Invoke-WebRequest -Uri $packageUri -OutFile $publishedPackage -UseBasicParsing
-        $publishedHash = (Get-FileHash -LiteralPath $publishedPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+        $publishedHash = Get-VittePublishedPackageHash -Uri $packageUri -Destination $publishedPackage
         if ($publishedHash -cne $actualHash) { throw 'The publicly downloaded package does not match the validated SHA-256.' }
         if ($pushExitCode -ne 0) {
             Write-Output 'Chocolatey accepted the exact package before the push response failed; treating the retry as successful.'
